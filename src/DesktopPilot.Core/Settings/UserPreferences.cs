@@ -1,0 +1,54 @@
+using System.Text.Json;
+
+namespace DesktopPilot.Core.Settings;
+
+public sealed record UserPreferences
+{
+    public string SelectedModel { get; init; } = "gemini-4-hydrogen-medium";
+    public bool VisualFallbackEnabled { get; init; } = true;
+    public bool BringLaunchedAppsToFront { get; init; } = true;
+    public bool EnableWindowsToasts { get; init; } = true;
+    public double? OrbLeft { get; init; }
+    public double? OrbTop { get; init; }
+    public long SessionTokenWarningThreshold { get; init; } = 120_000;
+}
+
+public sealed class UserPreferencesStore
+{
+    private static readonly JsonSerializerOptions JsonOpts = new() { WriteIndented = true };
+    private readonly string _filePath;
+
+    public UserPreferencesStore(string? filePath = null)
+    {
+        _filePath = filePath ?? Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+            "AntigravityDesktopPilot",
+            "settings.json");
+    }
+
+    public string FilePath => _filePath;
+
+    public UserPreferences Load()
+    {
+        try
+        {
+            if (!File.Exists(_filePath)) return new UserPreferences();
+            var json = File.ReadAllText(_filePath);
+            return JsonSerializer.Deserialize<UserPreferences>(json, JsonOpts) ?? new UserPreferences();
+        }
+        catch
+        {
+            return new UserPreferences();
+        }
+    }
+
+    public void Save(UserPreferences prefs)
+    {
+        var dir = Path.GetDirectoryName(_filePath);
+        if (!string.IsNullOrWhiteSpace(dir)) Directory.CreateDirectory(dir);
+
+        var tempPath = $"{_filePath}.{Guid.NewGuid():N}.tmp";
+        File.WriteAllText(tempPath, JsonSerializer.Serialize(prefs, JsonOpts));
+        File.Move(tempPath, _filePath, overwrite: true);
+    }
+}

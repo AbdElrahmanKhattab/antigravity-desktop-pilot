@@ -1,0 +1,24 @@
+<Window x:Class="DesktopPilot.App.UI.RegionPickerOverlay"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        WindowStyle="None"
+        AllowsTransparency="True"
+        Background="#44090D16"
+        Topmost="True"
+        ShowInTaskbar="False"
+        ResizeMode="NoResize"
+        Cursor="Cross"
+        KeyDown="Window_KeyDown">
+    <Canvas x:Name="PickerCanvas" Background="Transparent"
+            MouseLeftButtonDown="Canvas_MouseLeftButtonDown"
+            MouseMove="Canvas_MouseMove"
+            MouseLeftButtonUp="Canvas_MouseLeftButtonUp">
+        <Border x:Name="HintBanner" Background="#EE0F172A" BorderBrush="#A855F7" BorderThickness="1.2" CornerRadius="10" Padding="12,7" Canvas.Left="24" Canvas.Top="24">
+            <TextBlock x:Name="HintText" Foreground="#F8FAFC" FontSize="12.5" FontWeight="SemiBold"
+                       Text="Drag to select region (or hover &amp; click in Hover-Pick mode) · Press Esc to cancel"/>
+        </Border>
+        <Border x:Name="SelectionRect" Visibility="Collapsed"
+                BorderBrush="#A855F7" BorderThickness="2.5"
+                Background="#26A855F7" CornerRadius="4"/>
+    </Canvas>
+</Window>

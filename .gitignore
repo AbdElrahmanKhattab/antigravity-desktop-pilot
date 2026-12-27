@@ -1,0 +1,27 @@
+# .NET build outputs & IDE files
+bin/
+obj/
+.vs/
+*.user
+*.suo
+*.userosscache
+*.sln.docstates
+TestResults/
+*.trx
+*.coverage
+*.coveragexml
+publish/
+
+# Third-party & large runtime binaries (fetched via scripts/setup.ps1 with SHA-256 verification)
+vendor/nexus-windows/*
+vendor/whisper-models/*
+!vendor/README.md
+
+# Local logs, secrets, and temporary artifacts
+*.log
+*.jsonl
+.env
+.env.*
+*.tmp
+tmp/
+scratch/

@@ -1,0 +1,1630 @@
+using System.Diagnostics;
+using System.Net;
+using System.Net.Sockets;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using System.Text.RegularExpressions;
+using DesktopPilot.Core.Audit;
+using DesktopPilot.Core.Memory;
+using DesktopPilot.Core.Privacy;
+using DesktopPilot.Core.Safety;
+
+namespace DesktopPilot.Core.Mcp;
+
+public sealed record OverlayIntent(string Label, int X, int Y, int Width, int Height);
+
+public interface IMcpBackend
+{
+    Task<JsonObject> ForwardRequestAsync(string method, JsonNode? @params, JsonNode? clientIdNode, CancellationToken ct = default);
+}
+
+public sealed class NexusMcpBackend(NexusEngineHost host) : IMcpBackend
+{
+    public Task<JsonObject> ForwardRequestAsync(string method, JsonNode? @params, JsonNode? clientIdNode, CancellationToken ct = default) =>
+        host.ForwardRequestAsync(method, @params, clientIdNode, ct);
+}
+
+public enum ApprovalDecision
+{
+    Deny,
+    AllowOnce,
+    AllowForTask
+}
+
+public sealed class McpBridgeServer : IAsyncDisposable
+{
+    private readonly IMcpBackend _backend;
+    private readonly SafetyPolicy _policy;
+    private readonly AuditLogger _audit;
+    private readonly AppMemoryStore _memory;
+    private readonly IAppVersionDetector _versionDetector;
+    private readonly IKeyBurstInjector? _keyBurstInjector;
+    private readonly SensitiveSessionState? _sensitiveState;
+    private readonly TcpListener _listener;
+    private readonly CancellationTokenSource _cts = new();
+    private readonly Dictionary<string, (int X, int Y, int W, int H)> _lastElementBounds = new(StringComparer.OrdinalIgnoreCase);
+    private readonly HashSet<string> _sensitiveWindowIds = new(StringComparer.OrdinalIgnoreCase);
+    private readonly HashSet<string> _foregroundLeasedWindows = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, string> _checkedAppVersions = new(StringComparer.OrdinalIgnoreCase);
+    private readonly object _stateLock = new();
+    private Task? _acceptTask;
+    private int _imagesUsedThisTurn;
+    private string? _lastCallKey;
+    private int _consecutiveSameCalls;
+
+    public string AuthToken { get; }
+    public int Port { get; private set; }
+    public volatile bool IsStopped;
+    public bool BringLaunchedAppsToFront { get; set; }
+
+    public event Action<OverlayIntent>? OverlayIntentRaised;
+    public event Action<int>? McpToolsListed;
+    public event Action<string>? SensitiveSessionPaused;
+    public event Action<string>? ScopeExpansionRequested;
+    public Func<string, string, Task<bool>>? ConfirmIrreversibleAsync { get; set; }
+    public Func<string, string, bool, Task<ApprovalDecision>>? ConfirmWithLeaseAsync { get; set; }
+    public Action<long>? LaunchedWindowActivated { get; set; }
+    public Func<long, (int X, int Y, int W, int H)?>? WindowRectResolver { get; set; }
+    public Func<byte[], ScopeRect, ScopeRect, byte[]?>? SensitiveImageCropper { get; set; }
+
+    public McpBridgeServer(
+        IMcpBackend backend,
+        SafetyPolicy policy,
+        AuditLogger audit,
+        AppMemoryStore? memory = null,
+        IAppVersionDetector? versionDetector = null,
+        IKeyBurstInjector? keyBurstInjector = null,
+        SensitiveSessionState? sensitiveState = null)
+    {
+        _backend = backend;
+        _policy = policy;
+        _audit = audit;
+        _memory = memory ?? new AppMemoryStore();
+        _versionDetector = versionDetector ?? new WindowsAppVersionDetector();
+        _keyBurstInjector = keyBurstInjector;
+        _sensitiveState = sensitiveState;
+        AuthToken = Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(32));
+        _listener = new TcpListener(IPAddress.Loopback, 0);
+    }
+
+    public void EndSensitiveSessionAndClear()
+    {
+        int calls = _sensitiveState?.End() ?? 0;
+        lock (_stateLock)
+        {
+            _lastElementBounds.Clear();
+        }
+        ResetTurnState();
+        if (_audit.IsSensitiveMode)
+            _audit.EndSensitiveSession(calls);
+    }
+
+    public void ResetTurnState()
+    {
+        lock (_stateLock)
+        {
+            _imagesUsedThisTurn = 0;
+            _lastCallKey = null;
+            _consecutiveSameCalls = 0;
+            _foregroundLeasedWindows.Clear();
+        }
+    }
+
+    public void RevokeLeases()
+    {
+        lock (_stateLock)
+        {
+            _foregroundLeasedWindows.Clear();
+        }
+    }
+
+    public void Start()
+    {
+        _listener.Start();
+        Port = ((IPEndPoint)_listener.LocalEndpoint).Port;
+        _acceptTask = Task.Run(() => AcceptLoopAsync(_cts.Token));
+    }
+
+    private async Task AcceptLoopAsync(CancellationToken ct)
+    {
+        while (!ct.IsCancellationRequested)
+        {
+            try
+            {
+                var client = await _listener.AcceptTcpClientAsync(ct);
+                _ = Task.Run(() => HandleClientAsync(client, ct), ct);
+            }
+            catch (OperationCanceledException) { break; }
+            catch (ObjectDisposedException) { break; }
+            catch { }
+        }
+    }
+
+    private async Task HandleClientAsync(TcpClient client, CancellationToken ct)
+    {
+        try
+        {
+            using (client)
+            {
+                await using var stream = client.GetStream();
+                using var reader = new StreamReader(stream, new UTF8Encoding(false), leaveOpen: true);
+                await using var writer = new StreamWriter(stream, new UTF8Encoding(false), leaveOpen: true) { AutoFlush = true };
+
+                var authLine = await reader.ReadLineAsync(ct);
+                if (!ValidateAuthLine(authLine))
+                {
+                    _audit.Log("bridge_auth_rejected");
+                    return;
+                }
+
+                while (!ct.IsCancellationRequested)
+                {
+                    var line = await reader.ReadLineAsync(ct);
+                    if (line is null) break;
+                    if (string.IsNullOrWhiteSpace(line)) continue;
+
+                    var req = JsonNode.Parse(line) as JsonObject;
+                    if (req is null) continue;
+
+                    var resp = await ProcessJsonRpcAsync(req, ct);
+                    if (resp is not null)
+                    {
+                        await writer.WriteLineAsync(resp.ToJsonString(new JsonSerializerOptions { WriteIndented = false }));
+                    }
+                }
+            }
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _audit.Log("bridge_client_error", new JsonObject { ["error"] = ex.Message });
+        }
+    }
+
+    public async Task<JsonObject?> ProcessJsonRpcAsync(JsonObject req, CancellationToken ct)
+    {
+        var method = req["method"]?.GetValue<string>() ?? "";
+        var idNode = req["id"];
+        var @params = req["params"];
+
+        if (idNode is null)
+        {
+            if (method == "notifications/initialized")
+                return null;
+            return null;
+        }
+
+        if (method == "initialize")
+        {
+            return new JsonObject
+            {
+                ["jsonrpc"] = "2.0",
+                ["id"] = idNode.DeepClone(),
+                ["result"] = new JsonObject
+                {
+                    ["protocolVersion"] = "2024-11-05",
+                    ["capabilities"] = new JsonObject { ["tools"] = new JsonObject() },
+                    ["serverInfo"] = new JsonObject { ["name"] = "desktop-pilot-bridge", ["version"] = "0.4.0" }
+                }
+            };
+        }
+
+        if (method == "tools/list")
+        {
+            var upstream = await _backend.ForwardRequestAsync("tools/list", @params, idNode, ct);
+            if (upstream["result"]?["tools"] is JsonArray tools)
+            {
+                var filtered = new JsonArray();
+                foreach (var t in tools)
+                {
+                    var name = t?["name"]?.GetValue<string>() ?? "";
+                    if (_policy.AllowedTools.Contains(name) && t is JsonObject tObj)
+                    {
+                        var compactTool = (JsonObject)tObj.DeepClone();
+                        compactTool.Remove("outputSchema");
+                        compactTool.Remove("annotations");
+                        filtered.Add(compactTool);
+                    }
+                }
+
+                if (_policy.AllowedTools.Contains("memory_read"))
+                    filtered.Add(BuildMemoryReadToolSchema());
+                if (_policy.AllowedTools.Contains("memory_save"))
+                    filtered.Add(BuildMemorySaveToolSchema());
+                if (_policy.AllowedTools.Contains("key_burst"))
+                    filtered.Add(BuildKeyBurstToolSchema());
+                if (_policy.AllowedTools.Contains("repeat_until"))
+                    filtered.Add(BuildRepeatUntilToolSchema());
+
+                upstream["result"]!["tools"] = filtered;
+                McpToolsListed?.Invoke(filtered.Count);
+            }
+            return upstream;
+        }
+
+        if (method == "tools/call")
+        {
+            if (IsStopped)
+            {
+                return ErrorResp(idNode, -32000, "Emergency Stop is active. Reset stop state before continuing.");
+            }
+
+            var tname = @params?["name"]?.GetValue<string>() ?? "";
+            var targs = @params?["arguments"] as JsonObject;
+            if (tname.Equals("act", StringComparison.OrdinalIgnoreCase) && targs is not null)
+            {
+                NormalizeActArguments(targs);
+            }
+
+            if ((tname.Equals("look", StringComparison.OrdinalIgnoreCase) ||
+                 tname.Equals("act", StringComparison.OrdinalIgnoreCase) ||
+                 tname.Equals("window", StringComparison.OrdinalIgnoreCase) ||
+                 tname.Equals("key_burst", StringComparison.OrdinalIgnoreCase) ||
+                 tname.Equals("repeat_until", StringComparison.OrdinalIgnoreCase)) &&
+                IsTargetingSensitiveWindow(targs))
+            {
+                _audit.Log("mcp_sensitive_window_blocked", new JsonObject { ["tool"] = tname });
+                return ErrorResp(idNode, -32601, "Target window is protected (password manager / credential / financial surface).");
+            }
+
+            int imagesUsed;
+            lock (_stateLock) imagesUsed = _imagesUsedThisTurn;
+
+            var sensitiveScope = _sensitiveState?.ActiveScope;
+            ToolValidationResult check;
+            if (sensitiveScope is not null)
+            {
+                _sensitiveState!.IncrementToolCalls();
+                check = _policy.ValidateSensitiveToolCall(tname, targs, sensitiveScope, imagesUsed);
+            }
+            else
+            {
+                check = _policy.ValidateToolCall(tname, targs, imagesUsed);
+            }
+
+            if (!check.Allowed)
+            {
+                _audit.Log("mcp_tool_blocked", new JsonObject { ["tool"] = tname, ["reason"] = check.BlockReason });
+                return ErrorResp(idNode, -32601, check.BlockReason ?? "Blocked by SafetyPolicy.");
+            }
+
+            if (sensitiveScope is not null)
+            {
+                if (tname.Equals("windows", StringComparison.OrdinalIgnoreCase))
+                {
+                    var scopedWin = new JsonObject
+                    {
+                        ["id"] = sensitiveScope.Hwnd,
+                        ["hwnd"] = sensitiveScope.Hwnd,
+                        ["app"] = "scoped",
+                        ["title"] = "Scoped window",
+                        ["process"] = "scoped"
+                    };
+                    var arr = new JsonArray(scopedWin);
+                    return new JsonObject
+                    {
+                        ["jsonrpc"] = "2.0",
+                        ["id"] = idNode.DeepClone(),
+                        ["result"] = new JsonObject
+                        {
+                            ["content"] = new JsonArray(new JsonObject
+                            {
+                                ["type"] = "text",
+                                ["text"] = new JsonObject { ["windows"] = arr.DeepClone() }.ToJsonString()
+                            })
+                        }
+                    };
+                }
+
+                if (tname.Equals("look", StringComparison.OrdinalIgnoreCase) ||
+                    tname.Equals("act", StringComparison.OrdinalIgnoreCase) ||
+                    tname.Equals("window", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (sensitiveScope.IsPaused)
+                        return ErrorResp(idNode, -32011, $"Sensitive Session paused: {sensitiveScope.PauseReason ?? "Scope integrity check required."}");
+
+                    if (WindowRectResolver is not null)
+                    {
+                        var curRect = WindowRectResolver(sensitiveScope.Hwnd);
+                        if (curRect is null)
+                        {
+                            _sensitiveState!.Pause("Scoped window is no longer available.");
+                            SensitiveSessionPaused?.Invoke("Scoped window closed or became unavailable.");
+                            return ErrorResp(idNode, -32011, "Sensitive Session paused: scoped window is no longer available.");
+                        }
+                        _sensitiveState!.RecomputeForWindowMove(new ScopeRect(curRect.Value.X, curRect.Value.Y, curRect.Value.W, curRect.Value.H));
+                    }
+
+                    targs ??= new JsonObject();
+                    if (@params is JsonObject pObj) pObj["arguments"] = targs;
+
+                    if (tname.Equals("window", StringComparison.OrdinalIgnoreCase))
+                    {
+                        targs["hwnd"] = sensitiveScope.Hwnd;
+                        targs.Remove("window");
+                    }
+                    else
+                    {
+                        targs["window"] = sensitiveScope.Hwnd;
+                        targs.Remove("hwnd");
+                    }
+
+                    if (tname.Equals("look", StringComparison.OrdinalIgnoreCase))
+                    {
+                        var showMode = targs["show"]?.GetValue<string?>();
+                        if (string.IsNullOrWhiteSpace(showMode) || showMode.Equals("auto", StringComparison.OrdinalIgnoreCase))
+                            targs["show"] = "elements";
+                        if (sensitiveScope.RootElementIndex.HasValue && targs["within"] is null)
+                            targs["within"] = sensitiveScope.RootElementIndex.Value;
+                    }
+                    else if (tname.Equals("act", StringComparison.OrdinalIgnoreCase))
+                    {
+                        if (!ValidateActStepsInScope(targs, sensitiveScope, out var expandDesc))
+                        {
+                            ScopeExpansionRequested?.Invoke(expandDesc);
+                            return ErrorResp(idNode, -32010, $"scope_expansion_required: {expandDesc}");
+                        }
+                        if (!sensitiveScope.AllowImages)
+                        {
+                            var thenMode = targs["then"]?.GetValue<string?>();
+                            if (string.Equals(thenMode, "image", StringComparison.OrdinalIgnoreCase) ||
+                                string.Equals(thenMode, "both", StringComparison.OrdinalIgnoreCase) ||
+                                string.Equals(thenMode, "auto", StringComparison.OrdinalIgnoreCase))
+                            {
+                                targs["then"] = "elements";
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (tname.Equals("act", StringComparison.OrdinalIgnoreCase) ||
+                tname.Equals("launch", StringComparison.OrdinalIgnoreCase) ||
+                tname.Equals("window", StringComparison.OrdinalIgnoreCase))
+            {
+                var fp = $"{tname.ToLowerInvariant()}:{targs?.ToJsonString() ?? "{}"}";
+                bool loopTriggered = false;
+                lock (_stateLock)
+                {
+                    if (_lastCallKey == fp)
+                    {
+                        _consecutiveSameCalls++;
+                        if (_consecutiveSameCalls >= 3)
+                            loopTriggered = true;
+                    }
+                    else
+                    {
+                        _lastCallKey = fp;
+                        _consecutiveSameCalls = 1;
+                    }
+                }
+                if (loopTriggered)
+                {
+                    _audit.Log("mcp_loop_guard_triggered", new JsonObject { ["tool"] = tname });
+                    return ErrorResp(idNode, -32002,
+                        "Harness loop guard: identical call repeated 3 times without re-observing. Call look(show=\"elements\") or try a different tactic/shortcut/visual fallback.");
+                }
+            }
+            else if (tname.Equals("look", StringComparison.OrdinalIgnoreCase) ||
+                     tname.Equals("windows", StringComparison.OrdinalIgnoreCase))
+            {
+                lock (_stateLock)
+                {
+                    _lastCallKey = null;
+                    _consecutiveSameCalls = 0;
+                }
+            }
+
+            if (check.RequiresConfirmation)
+            {
+                var winKey = (targs?["hwnd"]?.ToJsonString() ?? targs?["window"]?.ToJsonString() ?? "").Trim('"');
+                bool canLease = check.IsForegroundOnlyConfirmation && !string.IsNullOrEmpty(winKey);
+                bool hasLease = false;
+                if (canLease)
+                {
+                    lock (_stateLock) hasLease = _foregroundLeasedWindows.Contains(winKey);
+                }
+
+                if (hasLease)
+                {
+                    _audit.Log("mcp_foreground_lease_used", new JsonObject { ["tool"] = tname, ["window"] = winKey });
+                }
+                else
+                {
+                    ApprovalDecision decision;
+                    if (ConfirmWithLeaseAsync is not null)
+                    {
+                        decision = await ConfirmWithLeaseAsync(tname, check.ConfirmationReason ?? "Irreversible action", canLease);
+                    }
+                    else
+                    {
+                        bool ok = ConfirmIrreversibleAsync is not null &&
+                                  await ConfirmIrreversibleAsync(tname, check.ConfirmationReason ?? "Irreversible action");
+                        decision = ok ? ApprovalDecision.AllowOnce : ApprovalDecision.Deny;
+                    }
+
+                    if (decision == ApprovalDecision.AllowForTask && canLease)
+                    {
+                        lock (_stateLock) _foregroundLeasedWindows.Add(winKey);
+                        _audit.Log("mcp_foreground_lease_granted", new JsonObject { ["tool"] = tname, ["window"] = winKey });
+                    }
+                    else if (decision == ApprovalDecision.Deny)
+                    {
+                        _audit.Log("mcp_tool_denied_by_user", new JsonObject { ["tool"] = tname, ["reason"] = check.ConfirmationReason });
+                        return ErrorResp(idNode, -32001, $"Action denied by user confirmation gate ({check.ConfirmationReason}).");
+                    }
+                }
+            }
+
+            if (tname.Equals("memory_read", StringComparison.OrdinalIgnoreCase))
+            {
+                var app = targs?["app"]?.GetValue<string?>() ?? "";
+                var query = targs?["query"]?.GetValue<string?>() ?? "";
+                var text = _memory.RetrieveRelevantSections(app, query);
+                _audit.Log("mcp_tool_call", new JsonObject { ["tool"] = "memory_read", ["app"] = app });
+                return TextContentResp(idNode, string.IsNullOrWhiteSpace(text) ? $"No saved memory for '{app}'." : text);
+            }
+
+            if (tname.Equals("memory_save", StringComparison.OrdinalIgnoreCase))
+            {
+                var app = targs?["app"]?.GetValue<string?>() ?? "";
+                var workflow = targs?["workflow"]?.GetValue<string?>() ?? "";
+                var body = targs?["body"]?.GetValue<string?>() ?? "";
+                var provStr = targs?["provenance"]?.GetValue<string?>() ?? "verified_pc";
+                var version = targs?["appVersion"]?.GetValue<string?>() ?? "Win11";
+                var prov = provStr.ToLowerInvariant() switch
+                {
+                    "researched" => MemoryProvenance.Researched,
+                    "inferred" => MemoryProvenance.Inferred,
+                    "stale" => MemoryProvenance.Stale,
+                    _ => MemoryProvenance.VerifiedPc
+                };
+                try
+                {
+                    _memory.SaveSection(app, new AppMemorySection(workflow, prov, version, DateTime.UtcNow.ToString("yyyy-MM-dd"), null, body));
+                    _audit.Log("mcp_tool_call", new JsonObject { ["tool"] = "memory_save", ["app"] = app, ["workflow"] = workflow });
+                    return TextContentResp(idNode, $"Saved memory section '{workflow}' for '{app}'.");
+                }
+                catch (InvalidOperationException ex)
+                {
+                    return ErrorResp(idNode, -32602, ex.Message);
+                }
+            }
+
+            if (tname.Equals("key_burst", StringComparison.OrdinalIgnoreCase))
+            {
+                return await HandleKeyBurstAsync(idNode, targs, ct);
+            }
+
+            if (tname.Equals("repeat_until", StringComparison.OrdinalIgnoreCase))
+            {
+                return await HandleRepeatUntilAsync(idNode, targs, ct);
+            }
+
+            if (tname.Equals("launch", StringComparison.OrdinalIgnoreCase) &&
+                targs is not null &&
+                targs["args"] is JsonArray argsArr)
+            {
+                var joined = string.Join(" ", argsArr.Select(a => a?.GetValue<string?>()?.Trim() ?? "").Where(s => s.Length > 0));
+                targs["args"] = joined;
+            }
+
+            if (RequestsImageOutput(targs))
+            {
+                lock (_stateLock) _imagesUsedThisTurn++;
+            }
+
+            EmitOverlayForTool(tname, targs);
+
+            _audit.Log("mcp_tool_call", new JsonObject { ["tool"] = tname, ["args"] = targs?.DeepClone() });
+            var resp = await _backend.ForwardRequestAsync("tools/call", @params, idNode, ct);
+
+            if (tname.Equals("windows", StringComparison.OrdinalIgnoreCase))
+            {
+                FilterSensitiveWindows(resp);
+            }
+            else if (tname.Equals("look", StringComparison.OrdinalIgnoreCase))
+            {
+                if (sensitiveScope is not null)
+                {
+                    if (!FilterAndRedactSensitiveResponse(resp, sensitiveScope, checkAnchor: true, out var pauseReason))
+                    {
+                        _sensitiveState!.Pause(pauseReason);
+                        SensitiveSessionPaused?.Invoke(pauseReason);
+                        return ErrorResp(idNode, -32011, $"Sensitive Session paused: {pauseReason}");
+                    }
+                }
+                else
+                {
+                    CacheElementBounds(resp);
+                    CheckAppVersionStaleness(resp);
+                    CompactToolResponse(tname, resp);
+                }
+            }
+            else if (tname.Equals("act", StringComparison.OrdinalIgnoreCase))
+            {
+                if (sensitiveScope is not null)
+                {
+                    FilterAndRedactSensitiveResponse(resp, sensitiveScope, checkAnchor: false, out _);
+                }
+                else
+                {
+                    CompactToolResponse(tname, resp);
+                }
+            }
+            else if (tname.Equals("launch", StringComparison.OrdinalIgnoreCase))
+            {
+                await HandleLaunchFocusAndOverlayAsync(targs, resp, ct);
+            }
+
+            return resp;
+        }
+
+        return await _backend.ForwardRequestAsync(method, @params, idNode, ct);
+    }
+
+    private bool ValidateActStepsInScope(JsonObject targs, SensitiveScope scope, out string reason)
+    {
+        reason = "Target is outside the approved Sensitive Session region.";
+        if (targs["steps"] is not JsonArray steps) return false;
+
+        foreach (var item in steps)
+        {
+            if (item is not JsonObject step) return false;
+            var kind = step["kind"]?.GetValue<string?>()?.ToLowerInvariant() ?? "";
+            var target = step["target"]?.ToJsonString()?.Trim('"') ?? "";
+
+            if (step["x"]?.GetValue<int?>() is int px && step["y"]?.GetValue<int?>() is int py)
+            {
+                if (!scope.Rect.ContainsPoint(px, py))
+                {
+                    reason = $"Requested coordinate action ({kind}) outside approved scope bounds.";
+                    return false;
+                }
+                continue;
+            }
+
+            if (!string.IsNullOrWhiteSpace(target) && target.Contains(','))
+            {
+                var parts = target.Split(',');
+                if (parts.Length == 2 && int.TryParse(parts[0].Trim(), out int tx) && int.TryParse(parts[1].Trim(), out int ty))
+                {
+                    if (!scope.Rect.ContainsPoint(tx, ty))
+                    {
+                        reason = $"Requested coordinate action ({kind}) outside approved scope bounds.";
+                        return false;
+                    }
+                    continue;
+                }
+            }
+
+            if (!string.IsNullOrWhiteSpace(target))
+            {
+                bool found;
+                (int X, int Y, int W, int H) rect;
+                lock (_stateLock) found = _lastElementBounds.TryGetValue(target, out rect);
+                if (!found || !scope.Rect.ContainsRect(new ScopeRect(rect.X, rect.Y, rect.W, rect.H), tolerancePx: 6))
+                {
+                    reason = $"Target '{target}' ({kind}) is outside or not verified inside the approved scope.";
+                    return false;
+                }
+                continue;
+            }
+
+            if (step["selector"] is JsonObject sel)
+            {
+                var aid = sel["automationId"]?.GetValue<string?>();
+                var sname = sel["name"]?.GetValue<string?>();
+                bool found = false;
+                (int X, int Y, int W, int H) rect = default;
+                lock (_stateLock)
+                {
+                    if (!string.IsNullOrWhiteSpace(aid)) found = _lastElementBounds.TryGetValue(aid, out rect);
+                    if (!found && !string.IsNullOrWhiteSpace(sname)) found = _lastElementBounds.TryGetValue(sname, out rect);
+                }
+                if (!found || !scope.Rect.ContainsRect(new ScopeRect(rect.X, rect.Y, rect.W, rect.H), tolerancePx: 6))
+                {
+                    reason = $"Selector ({kind}) is outside or not verified inside the approved scope.";
+                    return false;
+                }
+                continue;
+            }
+
+            if (kind == "key")
+            {
+                bool hasInScopeObs;
+                lock (_stateLock) hasInScopeObs = _lastElementBounds.Count > 0;
+                if (!hasInScopeObs)
+                {
+                    reason = "No verified in-scope observation before key action.";
+                    return false;
+                }
+                continue;
+            }
+
+            reason = $"Action '{kind}' has no verified in-scope target.";
+            return false;
+        }
+        return true;
+    }
+
+    private bool FilterAndRedactSensitiveResponse(JsonObject resp, SensitiveScope scope, bool checkAnchor, out string pauseReason)
+    {
+        pauseReason = "";
+        if (resp["result"] is not JsonObject result) return true;
+
+        var redactor = _sensitiveState!.Redactor;
+        var opts = scope.RedactionOptions;
+        var sc = result["structuredContent"] as JsonObject;
+        var survivingLines = new List<string>();
+        var allowedIndices = new HashSet<int>();
+        var deniedIndices = new HashSet<int>();
+
+        if (sc?["elements"] is JsonArray elems)
+        {
+            if (scope.RootElementIndex.HasValue)
+                allowedIndices.Add(scope.RootElementIndex.Value);
+
+            foreach (var el in elems)
+            {
+                if (el is not JsonObject obj) continue;
+                int? idx = obj["index"]?.GetValue<int?>();
+                int? parentIdx = obj["parent"]?.GetValue<int?>();
+                var role = obj["role"]?.GetValue<string?>();
+                var name = obj["name"]?.GetValue<string?>();
+
+                if (idx.HasValue && parentIdx.HasValue && deniedIndices.Contains(parentIdx.Value))
+                {
+                    deniedIndices.Add(idx.Value);
+                    continue;
+                }
+
+                if (opts.RedactSidebar && RedactionEngine.IsDeniedRoleOrName(role, name) &&
+                    (!scope.RootElementIndex.HasValue || idx != scope.RootElementIndex.Value))
+                {
+                    if (idx.HasValue) deniedIndices.Add(idx.Value);
+                    continue;
+                }
+
+                if (idx.HasValue && parentIdx.HasValue && allowedIndices.Contains(parentIdx.Value))
+                    allowedIndices.Add(idx.Value);
+            }
+
+            lock (_stateLock)
+            {
+                _lastElementBounds.Clear();
+                string? firstAnchorCandidate = null;
+                bool anchorMatched = string.IsNullOrWhiteSpace(scope.AnchorSignature);
+
+                foreach (var el in elems)
+                {
+                    if (el is not JsonObject obj) continue;
+                    int? idx = obj["index"]?.GetValue<int?>();
+                    if (idx.HasValue && deniedIndices.Contains(idx.Value)) continue;
+
+                    if (!TryParseBounds(obj["bounds"], out var rect)) continue;
+                    var sRect = new ScopeRect(rect.X, rect.Y, rect.W, rect.H);
+                    if (!scope.Rect.ContainsRect(sRect, tolerancePx: 6)) continue;
+
+                    if (scope.RootElementIndex.HasValue && idx.HasValue &&
+                        allowedIndices.Count > 1 && !allowedIndices.Contains(idx.Value))
+                    {
+                        continue;
+                    }
+
+                    var role = obj["role"]?.GetValue<string?>() ?? "element";
+                    var name = obj["name"]?.GetValue<string?>() ?? "";
+                    var val = obj["value"]?.GetValue<string?>() ?? "";
+                    var autoId = obj["automationId"]?.GetValue<string?>();
+
+                    if (checkAnchor && !anchorMatched && !string.IsNullOrWhiteSpace(name))
+                    {
+                        firstAnchorCandidate ??= name;
+                        if (string.Equals(RedactionEngine.ComputeAnchorHash(name), scope.AnchorSignature, StringComparison.Ordinal))
+                            anchorMatched = true;
+                    }
+
+                    if (idx.HasValue)
+                    {
+                        _lastElementBounds[$"[{idx.Value}]"] = rect;
+                        _lastElementBounds[idx.Value.ToString()] = rect;
+                    }
+                    if (!string.IsNullOrWhiteSpace(name))
+                    {
+                        var redactedName = redactor.Redact(name, opts);
+                        _lastElementBounds.TryAdd(name, rect);
+                        _lastElementBounds.TryAdd(redactedName, rect);
+                        name = redactedName;
+                    }
+                    if (!string.IsNullOrWhiteSpace(autoId))
+                        _lastElementBounds.TryAdd(autoId, rect);
+                    if (!string.IsNullOrWhiteSpace(val))
+                        val = redactor.Redact(val, opts);
+
+                    var idxTag = idx.HasValue ? $"[{idx.Value}] " : "";
+                    var valTag = string.IsNullOrEmpty(val) ? "" : $" value=\"{val}\"";
+                    survivingLines.Add($"{idxTag}{role} \"{name}\"{valTag} [{rect.X},{rect.Y},{rect.W},{rect.H}]");
+                }
+
+                if (checkAnchor && !anchorMatched && !string.IsNullOrWhiteSpace(firstAnchorCandidate))
+                {
+                    pauseReason = "Conversation/anchor changed inside scoped window. Re-confirm to continue.";
+                    return false;
+                }
+            }
+        }
+
+        var filteredContent = new JsonArray();
+        var obsId = sc?["observation"]?.GetValue<string?>();
+        if (survivingLines.Count > 0)
+        {
+            var header = $"Scoped window (hwnd={scope.Hwnd}){(obsId is not null ? $" observation={obsId}" : "")}\n";
+            filteredContent.Add(new JsonObject
+            {
+                ["type"] = "text",
+                ["text"] = header + string.Join("\n", survivingLines)
+            });
+        }
+        else if (result["content"] is JsonArray origContent)
+        {
+            foreach (var item in origContent)
+            {
+                if (item is not JsonObject cObj) continue;
+                var ctype = cObj["type"]?.GetValue<string?>() ?? "";
+                if (string.Equals(ctype, "text", StringComparison.OrdinalIgnoreCase))
+                {
+                    // If structuredContent.elements existed and 0 elements survived, do NOT leak raw unfiltered text!
+                    if (sc?["elements"] is JsonArray)
+                    {
+                        filteredContent.Add(new JsonObject
+                        {
+                            ["type"] = "text",
+                            ["text"] = $"Scoped window (hwnd={scope.Hwnd}){(obsId is not null ? $" observation={obsId}" : "")}: 0 in-scope elements."
+                        });
+                    }
+                    else
+                    {
+                        var txt = cObj["text"]?.GetValue<string?>() ?? "";
+                        filteredContent.Add(new JsonObject
+                        {
+                            ["type"] = "text",
+                            ["text"] = redactor.Redact(txt, opts)
+                        });
+                    }
+                }
+                else if (string.Equals(ctype, "image", StringComparison.OrdinalIgnoreCase) && scope.AllowImages)
+                {
+                    var b64 = cObj["data"]?.GetValue<string?>();
+                    if (!string.IsNullOrWhiteSpace(b64) && SensitiveImageCropper is not null)
+                    {
+                        try
+                        {
+                            var rawBytes = Convert.FromBase64String(b64);
+                            var winRect = scope.InitialWindowRect;
+                            var cropped = SensitiveImageCropper(rawBytes, winRect, scope.Rect);
+                            if (cropped is { Length: > 0 })
+                            {
+                                filteredContent.Add(new JsonObject
+                                {
+                                    ["type"] = "image",
+                                    ["mimeType"] = "image/png",
+                                    ["data"] = Convert.ToBase64String(cropped)
+                                });
+                            }
+                        }
+                        catch { }
+                    }
+                }
+            }
+        }
+
+        // Preserve cropped images even when survivingLines > 0
+        if (survivingLines.Count > 0 && scope.AllowImages && result["content"] is JsonArray imgSource && SensitiveImageCropper is not null)
+        {
+            foreach (var item in imgSource)
+            {
+                if (item is not JsonObject cObj) continue;
+                if (!string.Equals(cObj["type"]?.GetValue<string?>(), "image", StringComparison.OrdinalIgnoreCase)) continue;
+                var b64 = cObj["data"]?.GetValue<string?>();
+                if (string.IsNullOrWhiteSpace(b64)) continue;
+                try
+                {
+                    var cropped = SensitiveImageCropper(Convert.FromBase64String(b64), scope.InitialWindowRect, scope.Rect);
+                    if (cropped is { Length: > 0 })
+                    {
+                        filteredContent.Add(new JsonObject
+                        {
+                            ["type"] = "image",
+                            ["mimeType"] = "image/png",
+                            ["data"] = Convert.ToBase64String(cropped)
+                        });
+                    }
+                }
+                catch { }
+            }
+        }
+
+        result.Remove("structuredContent");
+        result["content"] = filteredContent;
+        return true;
+    }
+
+    private static void CompactToolResponse(string toolName, JsonObject resp)
+    {
+        if (resp["result"] is not JsonObject result) return;
+        if (result["content"] is not JsonArray contentArr || contentArr.Count == 0) return;
+
+        // Remove duplicate structuredContent on look/act when content[] already carries the text/image payload
+        // so agy cli never spills oversized JSON responses to .system_generated/steps/.../output.txt.
+        result.Remove("structuredContent");
+
+        if (!toolName.Equals("act", StringComparison.OrdinalIgnoreCase)) return;
+
+        foreach (var item in contentArr)
+        {
+            if (item is not JsonObject cObj) continue;
+            if (!string.Equals(cObj["type"]?.GetValue<string?>(), "text", StringComparison.OrdinalIgnoreCase)) continue;
+            var text = cObj["text"]?.GetValue<string?>();
+            if (text is not null && text.Length > 6000)
+            {
+                cObj["text"] = text[..2600] + "\n... [compacted by DesktopPilot bridge] ...\n" + text[^2600..];
+            }
+        }
+    }
+
+    private async Task HandleLaunchFocusAndOverlayAsync(JsonObject? targs, JsonObject resp, CancellationToken ct)
+    {
+        var sc = resp["result"]?["structuredContent"] as JsonObject;
+        if (sc is null) return;
+
+        long hwnd = TryGetLong(sc["nativeWindow"]) ??
+                    TryGetLong(sc["bound"]) ??
+                    TryGetLong((sc["window"] as JsonObject)?["hwnd"]) ??
+                    TryGetLong(((sc["windows"] as JsonArray)?.FirstOrDefault() as JsonObject)?["hwnd"]) ??
+                    0;
+
+        if (hwnd <= 0) return;
+
+        bool isSensitive;
+        lock (_stateLock) isSensitive = _sensitiveWindowIds.Contains(hwnd.ToString());
+        if (isSensitive) return;
+
+        if (BringLaunchedAppsToFront)
+        {
+            try
+            {
+                LaunchedWindowActivated?.Invoke(hwnd);
+                await _backend.ForwardRequestAsync("tools/call", new JsonObject
+                {
+                    ["name"] = "window",
+                    ["arguments"] = new JsonObject
+                    {
+                        ["action"] = "front",
+                        ["hwnd"] = hwnd
+                    }
+                }, new JsonObject { ["internal"] = true }, ct);
+            }
+            catch { }
+        }
+
+        if (WindowRectResolver?.Invoke(hwnd) is { W: > 0, H: > 0 } rect)
+        {
+            var app = targs?["app"]?.GetValue<string?>() ?? "app";
+            OverlayIntentRaised?.Invoke(new OverlayIntent($"Opened {app}", rect.X, rect.Y, rect.W, rect.H));
+        }
+    }
+
+    private void CheckAppVersionStaleness(JsonObject resp)
+    {
+        var sc = resp["result"]?["structuredContent"] as JsonObject;
+        if (sc is null) return;
+
+        var rawApp = sc["app"]?.GetValue<string?>() ?? sc["process"]?.GetValue<string?>();
+        int pid = sc["processId"]?.GetValue<int?>() ?? 0;
+        if (string.IsNullOrWhiteSpace(rawApp) || pid <= 0) return;
+
+        var appName = Path.GetFileNameWithoutExtension(rawApp.Trim());
+        if (string.IsNullOrWhiteSpace(appName)) return;
+
+        lock (_stateLock)
+        {
+            if (_checkedAppVersions.ContainsKey(appName)) return;
+        }
+
+        var detected = _versionDetector.TryGetVersionByPid(pid);
+        if (string.IsNullOrWhiteSpace(detected)) return;
+
+        lock (_stateLock)
+        {
+            _checkedAppVersions[appName] = detected;
+        }
+
+        int stale = _memory.MarkStaleIfVersionChanged(appName, detected);
+        if (stale <= 0) return;
+
+        _audit.Log("memory_marked_stale", new JsonObject
+        {
+            ["app"] = appName,
+            ["version"] = detected,
+            ["staleCount"] = stale
+        });
+
+        var notice = $"\n[Memory notice: {appName} updated to v{detected}; {stale} workflow(s) marked stale — re-verify and update via memory_save.]";
+        if (resp["result"]?["content"] is JsonArray contentArr)
+        {
+            contentArr.Add(new JsonObject { ["type"] = "text", ["text"] = notice });
+        }
+    }
+
+    private bool IsTargetingSensitiveWindow(JsonObject? targs)
+    {
+        if (targs is null) return false;
+        string? w = targs["window"]?.ToJsonString().Trim('"');
+        string? h = targs["hwnd"]?.ToJsonString().Trim('"');
+        lock (_stateLock)
+        {
+            if (!string.IsNullOrWhiteSpace(w) && _sensitiveWindowIds.Contains(w)) return true;
+            if (!string.IsNullOrWhiteSpace(h) && _sensitiveWindowIds.Contains(h)) return true;
+        }
+        return SafetyPolicy.IsSensitiveWindow(w, w);
+    }
+
+    private static bool RequestsImageOutput(JsonObject? args)
+    {
+        if (args is null) return false;
+        if (args["image"] is JsonValue img && img.TryGetValue<bool>(out var iv) && iv) return true;
+        if (args["capture_screenshot"] is JsonValue cs && cs.TryGetValue<bool>(out var cv) && cv) return true;
+        var show = args["show"]?.GetValue<string?>();
+        var then = args["then"]?.GetValue<string?>();
+        return string.Equals(show, "image", StringComparison.OrdinalIgnoreCase) ||
+               string.Equals(show, "both", StringComparison.OrdinalIgnoreCase) ||
+               string.Equals(then, "image", StringComparison.OrdinalIgnoreCase) ||
+               string.Equals(then, "both", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static void NormalizeActArguments(JsonObject targs)
+    {
+        if (targs["steps"] is not JsonArray && (targs.ContainsKey("kind") || targs.ContainsKey("action")))
+        {
+            var single = new JsonObject();
+            foreach (var key in new[] { "kind", "action", "target", "selector", "text", "value", "key", "replace", "submit", "button", "count", "option", "path", "scrollX", "scrollY", "x", "y", "screenshotId", "expect" })
+            {
+                if (targs.TryGetPropertyValue(key, out var val) && val is not null)
+                {
+                    single[key] = val.DeepClone();
+                    targs.Remove(key);
+                }
+            }
+            targs["steps"] = new JsonArray(single);
+        }
+
+        if (targs["steps"] is not JsonArray steps) return;
+
+        var normalized = new JsonArray();
+        foreach (var item in steps)
+        {
+            if (item is not JsonObject st)
+            {
+                normalized.Add(item?.DeepClone());
+                continue;
+            }
+
+            var s = (JsonObject)st.DeepClone();
+            if (!s.ContainsKey("kind") && s["action"]?.GetValue<string?>() is string actName)
+            {
+                s["kind"] = actName.ToLowerInvariant() switch
+                {
+                    "type" => "typeText",
+                    "press" => "key",
+                    "doubleclick" or "dblclick" => "double_click",
+                    "rightclick" => "right_click",
+                    _ => actName
+                };
+                s.Remove("action");
+            }
+
+            if (s["key"]?.GetValue<string?>() is string keyName)
+            {
+                s["key"] = keyName.ToLowerInvariant() switch
+                {
+                    "return" => "enter",
+                    "escape" => "esc",
+                    _ => keyName
+                };
+            }
+
+            bool hasSubmit = s["submit"] is JsonValue sv && sv.TryGetValue<bool>(out var sub) && sub;
+            s.Remove("submit");
+            normalized.Add(s);
+
+            if (hasSubmit)
+            {
+                var enterStep = new JsonObject { ["kind"] = "key", ["key"] = "enter" };
+                if (s["target"] is not null) enterStep["target"] = s["target"]!.DeepClone();
+                else if (s["selector"] is not null) enterStep["selector"] = s["selector"]!.DeepClone();
+                normalized.Add(enterStep);
+            }
+        }
+
+        // Strip redundant selector/target on repeated consecutive key steps so NexusWindows sends rapid keystrokes
+        // directly to the already-focused element without re-walking the UIA tree on every key.
+        string? lastTargetKey = null;
+        string? prevKind = null;
+        for (int i = 0; i < normalized.Count; i++)
+        {
+            if (normalized[i] is not JsonObject stepObj) continue;
+            var kind = stepObj["kind"]?.GetValue<string?>()?.ToLowerInvariant();
+            var tKey = stepObj["selector"]?.ToJsonString() ?? stepObj["target"]?.ToJsonString();
+
+            if (i > 0 && kind == "key" && !string.IsNullOrEmpty(tKey) && tKey == lastTargetKey &&
+                (prevKind is "key" or "click" or "focus" || normalized.Count >= 3))
+            {
+                stepObj.Remove("selector");
+                stepObj.Remove("target");
+            }
+
+            if (!string.IsNullOrEmpty(tKey))
+                lastTargetKey = tKey;
+            prevKind = kind;
+        }
+
+        targs["steps"] = normalized;
+    }
+
+    private void FilterSensitiveWindows(JsonObject resp)
+    {
+        if (resp["result"]?["structuredContent"]?["windows"] is not JsonArray wins) return;
+        var clean = new JsonArray();
+        foreach (var w in wins)
+        {
+            if (w is not JsonObject obj) continue;
+            var title = obj["title"]?.GetValue<string?>();
+            var proc = obj["process"]?.GetValue<string?>();
+            var hwndStr = obj["hwnd"]?.ToJsonString().Trim('"');
+            var idStr = obj["id"]?.ToJsonString().Trim('"');
+
+            if (SafetyPolicy.IsSensitiveWindow(title, proc))
+            {
+                lock (_stateLock)
+                {
+                    if (!string.IsNullOrWhiteSpace(hwndStr)) _sensitiveWindowIds.Add(hwndStr);
+                    if (!string.IsNullOrWhiteSpace(idStr)) _sensitiveWindowIds.Add(idStr);
+                }
+                continue;
+            }
+
+            bool hidden = obj["hidden"] is JsonValue hv && hv.TryGetValue<bool>(out var h) && h;
+            int width = obj["width"]?.GetValue<int?>() ?? 1;
+            int height = obj["height"]?.GetValue<int?>() ?? 1;
+            if (hidden || width <= 0 || height <= 0) continue;
+
+            var compact = new JsonObject();
+            foreach (var key in new[] { "id", "hwnd", "app", "title", "process", "minimized", "maximized", "foreground", "dialogOf" })
+            {
+                if (obj.TryGetPropertyValue(key, out var val) && val is not null)
+                    compact[key] = val.DeepClone();
+            }
+            clean.Add(compact);
+        }
+        resp["result"]!["structuredContent"]!["windows"] = clean;
+        resp["result"]!["content"] = new JsonArray(new JsonObject
+        {
+            ["type"] = "text",
+            ["text"] = new JsonObject { ["windows"] = clean.DeepClone() }.ToJsonString()
+        });
+    }
+
+    private void CacheElementBounds(JsonObject resp)
+    {
+        var sc = resp["result"]?["structuredContent"] as JsonObject;
+        if (sc is null) return;
+
+        lock (_stateLock)
+        {
+            _lastElementBounds.Clear();
+            if (TryGetLong(sc["hwnd"]) is long winHwnd && winHwnd > 0 && TryParseBounds(sc["frame"], out var winRect))
+            {
+                _lastElementBounds[$"hwnd:{winHwnd}"] = winRect;
+            }
+
+            if (sc["elements"] is not JsonArray elems) return;
+            foreach (var el in elems)
+            {
+                if (el is not JsonObject obj) continue;
+                if (!TryParseBounds(obj["bounds"], out var rect)) continue;
+
+                var idx = obj["index"]?.ToJsonString();
+                if (!string.IsNullOrWhiteSpace(idx))
+                {
+                    _lastElementBounds[$"[{idx}]"] = rect;
+                    _lastElementBounds[idx] = rect;
+                }
+
+                var name = obj["name"]?.GetValue<string?>();
+                if (!string.IsNullOrWhiteSpace(name))
+                    _lastElementBounds.TryAdd(name, rect);
+
+                var autoId = obj["automationId"]?.GetValue<string?>();
+                if (!string.IsNullOrWhiteSpace(autoId))
+                    _lastElementBounds.TryAdd(autoId, rect);
+            }
+        }
+    }
+
+    private static bool TryParseBounds(JsonNode? node, out (int X, int Y, int W, int H) rect)
+    {
+        rect = default;
+        if (node is JsonArray arr && arr.Count >= 4)
+        {
+            int? x = arr[0]?.GetValue<int?>();
+            int? y = arr[1]?.GetValue<int?>();
+            int? w = arr[2]?.GetValue<int?>();
+            int? h = arr[3]?.GetValue<int?>();
+            if (x is int ix && y is int iy && w is int iw && h is int ih && iw > 0 && ih > 0)
+            {
+                rect = (ix, iy, iw, ih);
+                return true;
+            }
+        }
+        else if (node is JsonObject b)
+        {
+            int? x = b["x"]?.GetValue<int?>();
+            int? y = b["y"]?.GetValue<int?>();
+            int? w = b["width"]?.GetValue<int?>();
+            int? h = b["height"]?.GetValue<int?>();
+            if (x is int ix && y is int iy && w is int iw && h is int ih && iw > 0 && ih > 0)
+            {
+                rect = (ix, iy, iw, ih);
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private void EmitOverlayForTool(string tname, JsonObject? args)
+    {
+        if (tname.Equals("window", StringComparison.OrdinalIgnoreCase))
+        {
+            if (TryGetWindowHwnd(args) is long whwnd &&
+                WindowRectResolver?.Invoke(whwnd) is { W: > 0, H: > 0 } wrect)
+            {
+                var action = args?["action"]?.GetValue<string?>() ?? "manage";
+                OverlayIntentRaised?.Invoke(new OverlayIntent($"Window {action}", wrect.X, wrect.Y, wrect.W, wrect.H));
+            }
+            return;
+        }
+        if (!tname.Equals("act", StringComparison.OrdinalIgnoreCase)) return;
+
+        var steps = args?["steps"] as JsonArray;
+        var first = steps?.FirstOrDefault() as JsonObject;
+        var kind = first?["kind"]?.GetValue<string?>() ?? first?["action"]?.GetValue<string?>() ?? "Acting";
+        var target = first?["target"]?.ToJsonString()?.Trim('"') ?? "";
+
+        var label = kind;
+        if (first?["text"]?.GetValue<string?>() is string txt && txt.Length > 0)
+        {
+            var shortTxt = txt.Length > 22 ? txt[..22] + "…" : txt;
+            label = $"{kind} \"{shortTxt}\"";
+        }
+        else if (!string.IsNullOrWhiteSpace(target))
+        {
+            label = $"{kind} {target}";
+        }
+
+        if (TryResolveActRect(args, first, target, out var rect) && rect.W > 0 && rect.H > 0)
+        {
+            OverlayIntentRaised?.Invoke(new OverlayIntent(label, rect.X, rect.Y, rect.W, rect.H));
+        }
+    }
+
+    private bool TryResolveActRect(JsonObject? args, JsonObject? first, string target, out (int X, int Y, int W, int H) rect)
+    {
+        rect = default;
+        if (first is null) return false;
+
+        lock (_stateLock)
+        {
+            if (!string.IsNullOrWhiteSpace(target) && _lastElementBounds.TryGetValue(target, out rect))
+                return true;
+
+            if (first["selector"] is JsonObject sel)
+            {
+                var aid = sel["automationId"]?.GetValue<string?>();
+                if (!string.IsNullOrWhiteSpace(aid) && _lastElementBounds.TryGetValue(aid, out rect))
+                    return true;
+                var sname = sel["name"]?.GetValue<string?>();
+                if (!string.IsNullOrWhiteSpace(sname) && _lastElementBounds.TryGetValue(sname, out rect))
+                    return true;
+            }
+        }
+
+        if (first["x"]?.GetValue<int?>() is int px && first["y"]?.GetValue<int?>() is int py)
+        {
+            rect = (Math.Max(0, px - 24), Math.Max(0, py - 24), 48, 48);
+            return true;
+        }
+
+        if (!string.IsNullOrWhiteSpace(target) && target.Contains(','))
+        {
+            var parts = target.Split(',');
+            if (parts.Length == 2 && int.TryParse(parts[0].Trim(), out int tx) && int.TryParse(parts[1].Trim(), out int ty))
+            {
+                rect = (Math.Max(0, tx - 24), Math.Max(0, ty - 24), 48, 48);
+                return true;
+            }
+        }
+
+        if (TryGetWindowHwnd(args) is long hwnd)
+        {
+            if (WindowRectResolver?.Invoke(hwnd) is { W: > 0, H: > 0 } wrect)
+            {
+                rect = wrect;
+                return true;
+            }
+            lock (_stateLock)
+            {
+                if (_lastElementBounds.TryGetValue($"hwnd:{hwnd}", out rect))
+                    return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static long? TryGetWindowHwnd(JsonObject? args)
+    {
+        if (args is null) return null;
+        return TryGetLong(args["hwnd"]) ?? TryGetLong(args["window"]);
+    }
+
+    private static long? TryGetLong(JsonNode? node)
+    {
+        if (node is not JsonValue val) return null;
+        if (val.TryGetValue<long>(out var l)) return l;
+        if (val.TryGetValue<int>(out var i)) return i;
+        if (val.TryGetValue<string>(out var s) && long.TryParse(s, out var parsed)) return parsed;
+        return null;
+    }
+
+    private async Task<JsonObject> HandleKeyBurstAsync(JsonNode idNode, JsonObject? targs, CancellationToken ct)
+    {
+        if (_keyBurstInjector is null)
+            return ErrorResp(idNode, -32601, "key_burst injector is not enabled in this mode.");
+
+        long hwnd = TryGetWindowHwnd(targs) ?? 0;
+        var keys = (targs?["keys"] as JsonArray)?
+            .Select(k => k?.GetValue<string?>()?.Trim() ?? "")
+            .Where(s => s.Length > 0)
+            .ToList() ?? new List<string>();
+        int delayMs = Math.Clamp(targs?["delay_ms"]?.GetValue<int?>() ?? 65, 40, 250);
+
+        if (WindowRectResolver?.Invoke(hwnd) is { W: > 0, H: > 0 } wrect)
+            OverlayIntentRaised?.Invoke(new OverlayIntent($"key_burst ({keys.Count} keys)", wrect.X, wrect.Y, wrect.W, wrect.H));
+
+        _audit.Log("mcp_tool_call", new JsonObject { ["tool"] = "key_burst", ["hwnd"] = hwnd, ["count"] = keys.Count, ["delay_ms"] = delayMs });
+        var res = await _keyBurstInjector.SendBurstAsync(hwnd, keys, delayMs, () => IsStopped, ct);
+        if (!string.IsNullOrWhiteSpace(res.Error))
+            return ErrorResp(idNode, -32003, res.Error);
+
+        return TextContentResp(idNode, $"key_burst: sent={res.KeysSent}/{keys.Count} focusAborted={res.AbortedByFocusChange} stopAborted={res.AbortedByStop}");
+    }
+
+    private async Task<JsonObject> HandleRepeatUntilAsync(JsonNode idNode, JsonObject? targs, CancellationToken ct)
+    {
+        if (_keyBurstInjector is null)
+            return ErrorResp(idNode, -32601, "repeat_until injector is not enabled in this mode.");
+
+        long hwnd = TryGetWindowHwnd(targs) ?? 0;
+        var keys = (targs?["keys"] as JsonArray)?
+            .Select(k => k?.GetValue<string?>()?.Trim() ?? "")
+            .Where(s => s.Length > 0)
+            .ToList() ?? new List<string>();
+        var query = targs?["query"]?.GetValue<string?>() ?? "";
+        var untilContains = targs?["until_contains"]?.GetValue<string?>();
+        double? untilNumberGte = TryGetDouble(targs?["until_number_gte"]);
+        int maxRounds = Math.Clamp(targs?["max_rounds"]?.GetValue<int?>() ?? 6, 1, 12);
+        int delayMs = Math.Clamp(targs?["delay_ms"]?.GetValue<int?>() ?? 65, 40, 250);
+        int maxSeconds = Math.Clamp(targs?["max_seconds"]?.GetValue<int?>() ?? 15, 2, 20);
+
+        if (WindowRectResolver?.Invoke(hwnd) is { W: > 0, H: > 0 } wrect)
+            OverlayIntentRaised?.Invoke(new OverlayIntent($"repeat_until ({query})", wrect.X, wrect.Y, wrect.W, wrect.H));
+
+        _audit.Log("mcp_tool_call", new JsonObject { ["tool"] = "repeat_until", ["hwnd"] = hwnd, ["query"] = query, ["max_rounds"] = maxRounds });
+
+        var sw = Stopwatch.StartNew();
+        int rounds = 0;
+        int totalKeys = 0;
+        string status = "max_rounds";
+        string lastText = "";
+        string? prevNormalized = null;
+        int unchangedCount = 0;
+
+        while (rounds < maxRounds && sw.Elapsed.TotalSeconds < maxSeconds && !ct.IsCancellationRequested)
+        {
+            if (IsStopped)
+            {
+                status = "aborted_stop";
+                break;
+            }
+
+            rounds++;
+            var burst = await _keyBurstInjector.SendBurstAsync(hwnd, keys, delayMs, () => IsStopped, ct);
+            totalKeys += burst.KeysSent;
+            if (burst.AbortedByStop)
+            {
+                status = "aborted_stop";
+                break;
+            }
+            if (burst.AbortedByFocusChange)
+            {
+                status = "aborted_focus";
+                break;
+            }
+
+            var lookResp = await _backend.ForwardRequestAsync("tools/call", new JsonObject
+            {
+                ["name"] = "look",
+                ["arguments"] = new JsonObject
+                {
+                    ["window"] = hwnd,
+                    ["show"] = "elements",
+                    ["query"] = query,
+                    ["max_elements"] = 15
+                }
+            }, new JsonObject { ["internal_repeat"] = rounds }, ct);
+
+            lastText = ExtractTextFromContent(lookResp);
+            if (!string.IsNullOrWhiteSpace(untilContains) &&
+                lastText.Contains(untilContains, StringComparison.OrdinalIgnoreCase))
+            {
+                status = "matched_contains";
+                break;
+            }
+
+            if (untilNumberGte.HasValue && HasNumberAtLeast(lastText, untilNumberGte.Value))
+            {
+                status = "matched_number";
+                break;
+            }
+
+            var norm = Regex.Replace(lastText, @"\s+", " ").Trim();
+            if (prevNormalized is not null && string.Equals(norm, prevNormalized, StringComparison.Ordinal))
+            {
+                unchangedCount++;
+                if (unchangedCount >= 2)
+                {
+                    status = "stalled";
+                    break;
+                }
+            }
+            else
+            {
+                unchangedCount = 0;
+            }
+            prevNormalized = norm;
+        }
+
+        if (status == "max_rounds" && sw.Elapsed.TotalSeconds >= maxSeconds)
+            status = "timeout";
+
+        var trimmedText = lastText.Length > 1200 ? lastText[..1200] + "…" : lastText;
+        return TextContentResp(idNode, $"repeat_until: status={status} rounds={rounds} keysSent={totalKeys} elapsedMs={sw.ElapsedMilliseconds}\n{trimmedText}");
+    }
+
+    private static string ExtractTextFromContent(JsonObject resp)
+    {
+        if (resp["result"]?["content"] is not JsonArray arr) return "";
+        var sb = new StringBuilder();
+        foreach (var item in arr)
+        {
+            if (item is JsonObject obj &&
+                string.Equals(obj["type"]?.GetValue<string?>(), "text", StringComparison.OrdinalIgnoreCase) &&
+                obj["text"]?.GetValue<string?>() is string t)
+            {
+                if (sb.Length > 0) sb.AppendLine();
+                sb.Append(t);
+            }
+        }
+        return sb.ToString();
+    }
+
+    private static double? TryGetDouble(JsonNode? node)
+    {
+        if (node is not JsonValue val) return null;
+        if (val.TryGetValue<double>(out var d)) return d;
+        if (val.TryGetValue<long>(out var l)) return l;
+        if (val.TryGetValue<int>(out var i)) return i;
+        if (val.TryGetValue<string>(out var s) && double.TryParse(s, System.Globalization.CultureInfo.InvariantCulture, out var parsed)) return parsed;
+        return null;
+    }
+
+    private static bool HasNumberAtLeast(string text, double threshold)
+    {
+        foreach (Match m in Regex.Matches(text, @"\b\d+(?:\.\d+)?\b"))
+        {
+            if (double.TryParse(m.Value, System.Globalization.CultureInfo.InvariantCulture, out double val) &&
+                val >= threshold)
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static JsonObject BuildKeyBurstToolSchema() => new()
+    {
+        ["name"] = "key_burst",
+        ["description"] = "Send a fast focus-guarded sequence of safe navigation/game keys (up, down, left, right, space, tab, pageup, pagedown, home, end, w, a, s, d) directly to a target window (~65ms/key).",
+        ["inputSchema"] = new JsonObject
+        {
+            ["type"] = "object",
+            ["additionalProperties"] = false,
+            ["required"] = new JsonArray("window", "keys"),
+            ["properties"] = new JsonObject
+            {
+                ["window"] = new JsonObject { ["type"] = "integer" },
+                ["keys"] = new JsonObject { ["type"] = "array", ["items"] = new JsonObject { ["type"] = "string" } },
+                ["delay_ms"] = new JsonObject { ["type"] = "integer" }
+            }
+        }
+    };
+
+    private static JsonObject BuildRepeatUntilToolSchema() => new()
+    {
+        ["name"] = "repeat_until",
+        ["description"] = "Repeat a safe key_burst pattern locally on a window until a narrow look(query=...) matches until_contains or until_number_gte, or stalls/times out. Eliminates extra LLM round-trips.",
+        ["inputSchema"] = new JsonObject
+        {
+            ["type"] = "object",
+            ["additionalProperties"] = false,
+            ["required"] = new JsonArray("window", "keys", "query"),
+            ["properties"] = new JsonObject
+            {
+                ["window"] = new JsonObject { ["type"] = "integer" },
+                ["keys"] = new JsonObject { ["type"] = "array", ["items"] = new JsonObject { ["type"] = "string" } },
+                ["query"] = new JsonObject { ["type"] = "string" },
+                ["until_contains"] = new JsonObject { ["type"] = "string" },
+                ["until_number_gte"] = new JsonObject { ["type"] = "number" },
+                ["max_rounds"] = new JsonObject { ["type"] = "integer" },
+                ["delay_ms"] = new JsonObject { ["type"] = "integer" },
+                ["max_seconds"] = new JsonObject { ["type"] = "integer" }
+            }
+        }
+    };
+
+    private static JsonObject BuildMemoryReadToolSchema() => new()
+    {
+        ["name"] = "memory_read",
+        ["description"] = "Read relevant saved workflow memory sections for a desktop application.",
+        ["inputSchema"] = new JsonObject
+        {
+            ["type"] = "object",
+            ["additionalProperties"] = false,
+            ["required"] = new JsonArray("app"),
+            ["properties"] = new JsonObject
+            {
+                ["app"] = new JsonObject { ["type"] = "string" },
+                ["query"] = new JsonObject { ["type"] = "string" }
+            }
+        }
+    };
+
+    private static JsonObject BuildMemorySaveToolSchema() => new()
+    {
+        ["name"] = "memory_save",
+        ["description"] = "Save a concise verified workflow or recovery rule for a desktop application. Never store secrets.",
+        ["inputSchema"] = new JsonObject
+        {
+            ["type"] = "object",
+            ["additionalProperties"] = false,
+            ["required"] = new JsonArray("app", "workflow", "body"),
+            ["properties"] = new JsonObject
+            {
+                ["app"] = new JsonObject { ["type"] = "string" },
+                ["workflow"] = new JsonObject { ["type"] = "string" },
+                ["body"] = new JsonObject { ["type"] = "string" },
+                ["provenance"] = new JsonObject { ["type"] = "string", ["enum"] = new JsonArray("verified_pc", "researched", "inferred") },
+                ["appVersion"] = new JsonObject { ["type"] = "string" }
+            }
+        }
+    };
+
+    private static JsonObject TextContentResp(JsonNode idNode, string text) => new()
+    {
+        ["jsonrpc"] = "2.0",
+        ["id"] = idNode.DeepClone(),
+        ["result"] = new JsonObject
+        {
+            ["content"] = new JsonArray(new JsonObject { ["type"] = "text", ["text"] = text })
+        }
+    };
+
+    private bool ValidateAuthLine(string? line)
+    {
+        if (string.IsNullOrWhiteSpace(line)) return false;
+        try
+        {
+            var node = JsonNode.Parse(line) as JsonObject;
+            var token = node?["auth"]?.GetValue<string?>() ?? "";
+            var expectedBytes = Encoding.UTF8.GetBytes(AuthToken);
+            var actualBytes = Encoding.UTF8.GetBytes(token);
+            return expectedBytes.Length == actualBytes.Length &&
+                   CryptographicOperations.FixedTimeEquals(expectedBytes, actualBytes);
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private static JsonObject ErrorResp(JsonNode idNode, int code, string message) => new()
+    {
+        ["jsonrpc"] = "2.0",
+        ["id"] = idNode.DeepClone(),
+        ["error"] = new JsonObject { ["code"] = code, ["message"] = message }
+    };
+
+    public async ValueTask DisposeAsync()
+    {
+        _cts.Cancel();
+        _listener.Stop();
+        if (_acceptTask is not null)
+        {
+            try { await _acceptTask; } catch { }
+        }
+        _cts.Dispose();
+    }
+}
+
+public static class McpStdioBridgeClient
+{
+    public static async Task<int> RunAsync(int port, string token)
+    {
+        using var tcp = new TcpClient { NoDelay = true };
+        await tcp.ConnectAsync(IPAddress.Loopback, port);
+        await using var netStream = tcp.GetStream();
+        using var netReader = new StreamReader(netStream, new UTF8Encoding(false), leaveOpen: true);
+        await using var netWriter = new StreamWriter(netStream, new UTF8Encoding(false), leaveOpen: true) { AutoFlush = true };
+
+        await netWriter.WriteLineAsync(new JsonObject { ["auth"] = token }.ToJsonString());
+
+        using var cts = new CancellationTokenSource();
+        using var stdIn = new StreamReader(Console.OpenStandardInput(), new UTF8Encoding(false));
+        await using var stdOut = new StreamWriter(Console.OpenStandardOutput(), new UTF8Encoding(false)) { AutoFlush = true };
+
+        var pumpOut = Task.Run(async () =>
+        {
+            try
+            {
+                while (!cts.IsCancellationRequested)
+                {
+                    var line = await netReader.ReadLineAsync(cts.Token);
+                    if (line is null) break;
+                    await stdOut.WriteLineAsync(line);
+                    await stdOut.FlushAsync();
+                }
+            }
+            catch { }
+            finally { cts.Cancel(); }
+        });
+
+        try
+        {
+            while (!cts.IsCancellationRequested)
+            {
+                var line = await stdIn.ReadLineAsync(cts.Token);
+                if (line is null) break;
+                if (string.IsNullOrWhiteSpace(line)) continue;
+                await netWriter.WriteLineAsync(line);
+                await netWriter.FlushAsync();
+            }
+        }
+        catch { }
+        finally { cts.Cancel(); }
+
+        tcp.Close();
+        await pumpOut;
+        return 0;
+    }
+}

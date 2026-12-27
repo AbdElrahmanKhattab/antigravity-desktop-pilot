@@ -1,0 +1,313 @@
+using System.Text;
+using System.Text.RegularExpressions;
+
+namespace DesktopPilot.Core.Memory;
+
+public enum MemoryProvenance
+{
+    VerifiedPc,
+    Researched,
+    Inferred,
+    Stale
+}
+
+public sealed record AppMemorySection(
+    string WorkflowName,
+    MemoryProvenance Provenance,
+    string AppVersion,
+    string LastVerifiedDate,
+    string? SourceUrl,
+    string Body);
+
+public sealed class AppMemoryStore
+{
+    private static readonly Regex SecretPattern = new(
+        @"(AIza[0-9A-Za-z\-_]{20,}|sk-[0-9A-Za-z]{20,}|Bearer\s+[0-9A-Za-z\-_.]{16,}|password\s*[:=]\s*\S+)",
+        RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+    private readonly string _rootDir;
+
+    public string RootDirectory => _rootDir;
+
+    public AppMemoryStore(string? rootDir = null)
+    {
+        _rootDir = rootDir ?? Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+            "AntigravityDesktopPilot",
+            "app-memory");
+        Directory.CreateDirectory(_rootDir);
+    }
+
+    public string? DetectAppHint(string prompt)
+    {
+        if (string.IsNullOrWhiteSpace(prompt)) return null;
+        var p = prompt.ToLowerInvariant();
+        if (p.Contains("chrome") || p.Contains("كروم") || p.Contains("google.com")) return "chrome";
+        if (p.Contains("brave") || p.Contains("بريف")) return "brave";
+        if (p.Contains("edge") || p.Contains("ايدج")) return "edge";
+        if (p.Contains("notepad") || p.Contains("نوتباد") || p.Contains("مفكرة")) return "notepad";
+        if (p.Contains("microsoft store") || p.Contains("store") || p.Contains("ستور") || p.Contains("المتجر")) return "msstore";
+        if (p.Contains("settings") || p.Contains("اعدادات") || p.Contains("إعدادات")) return "settings";
+        if (p.Contains("capcut") || p.Contains("كاب كات")) return "capcut";
+        return null;
+    }
+
+    public void EnsureStarterMemories()
+    {
+        string today = DateTime.UtcNow.ToString("yyyy-MM-dd");
+        SeedIfMissing("chrome", new AppMemorySection(
+            "Navigate and Search",
+            MemoryProvenance.Researched,
+            "1.x",
+            today,
+            null,
+            "To search or open a URL: either launch `chrome.exe` with the URL (`https://www.google.com/search?q=...`), OR focus the address bar (`ctrl+l`), type the query/URL, press `enter` (`{\"kind\":\"key\",\"key\":\"enter\"}`), wait 1s, and verify the page/tab title changed via `look` or `windows`."));
+
+        SeedIfMissing("brave", new AppMemorySection(
+            "Navigate and Search",
+            MemoryProvenance.Researched,
+            "1.x",
+            today,
+            null,
+            "To search or open a URL: launch `brave.exe` with `https://www.google.com/search?q=...` or `ctrl+l` + `typeText` + `enter`, then verify the tab/page updated via `look` or `windows`. Never claim searched just because the window opened."));
+
+        SeedIfMissing("msstore", new AppMemorySection(
+            "Search Store Catalog",
+            MemoryProvenance.VerifiedPc,
+            "Win11",
+            today,
+            null,
+            "After typing into the Microsoft Store search box, ALWAYS press `enter` (`{\"kind\":\"key\",\"key\":\"enter\"}`) or click the Search icon button, wait 1.5s, then call `look` to verify search results loaded before reporting completion."));
+
+        SeedIfMissing("notepad", new AppMemorySection(
+            "Type and Verify Text",
+            MemoryProvenance.VerifiedPc,
+            "Win11",
+            today,
+            null,
+            "Find the `Document` / `Edit` element ID via `look`, type with `act`, then call `look` to read back the typed text and confirm it matches."));
+
+        SeedIfMissing("settings", new AppMemorySection(
+            "Open Settings Pages Directly",
+            MemoryProvenance.Researched,
+            "Win11",
+            today,
+            null,
+            "Prefer `launch(app=\"ms-settings:...\")` (e.g. `ms-settings:display`, `ms-settings:sound`, `ms-settings:bluetooth`) to open the exact Settings page directly in the background, then inspect controls with `look(show=\"elements\")`."));
+
+        SeedIfMissing("capcut", new AppMemorySection(
+            "Canvas and Timeline Fallback",
+            MemoryProvenance.Researched,
+            "Desktop",
+            today,
+            null,
+            "CapCut timeline/preview controls often lack UIA elements. Inspect with `look(show=\"elements\")` first; if targets are missing, escalate to `look(show=\"both\")` and act using `target:\"x,y\"` with the exact returned `screenshotId`."));
+    }
+
+    private void SeedIfMissing(string appName, AppMemorySection section)
+    {
+        var path = GetAppFilePath(appName);
+        if (File.Exists(path)) return;
+        SaveSection(appName, section);
+    }
+
+    public string GetAppFilePath(string appName)
+    {
+        var safe = SanitizeName(appName);
+        var dir = Path.Combine(_rootDir, safe.ToLowerInvariant());
+        Directory.CreateDirectory(dir);
+        return Path.Combine(dir, $"{safe.ToUpperInvariant()}.md");
+    }
+
+    public void SaveSection(string appName, AppMemorySection section)
+    {
+        if (SecretPattern.IsMatch(section.Body) || SecretPattern.IsMatch(section.WorkflowName))
+            throw new InvalidOperationException("Refused to store potential secret/token in AppMemoryStore.");
+
+        var path = GetAppFilePath(appName);
+        var existing = File.Exists(path) ? ParseSections(File.ReadAllText(path)) : new List<AppMemorySection>();
+        existing.RemoveAll(s => s.WorkflowName.Equals(section.WorkflowName, StringComparison.OrdinalIgnoreCase));
+        existing.Add(section);
+        WriteSections(path, appName, existing);
+    }
+
+    public IReadOnlyList<string> ListApps()
+    {
+        if (!Directory.Exists(_rootDir)) return Array.Empty<string>();
+        var list = new List<string>();
+        foreach (var dir in Directory.GetDirectories(_rootDir))
+        {
+            var name = Path.GetFileName(dir);
+            if (string.IsNullOrWhiteSpace(name)) continue;
+            var md = Path.Combine(dir, $"{name.ToUpperInvariant()}.md");
+            if (File.Exists(md)) list.Add(name.ToLowerInvariant());
+        }
+        list.Sort(StringComparer.OrdinalIgnoreCase);
+        return list;
+    }
+
+    public IReadOnlyList<AppMemorySection> GetSections(string appName)
+    {
+        var safe = SanitizeName(appName);
+        var md = Path.Combine(_rootDir, safe.ToLowerInvariant(), $"{safe.ToUpperInvariant()}.md");
+        if (!File.Exists(md)) return Array.Empty<AppMemorySection>();
+        return ParseSections(File.ReadAllText(md));
+    }
+
+    public bool DeleteSection(string appName, string workflowName)
+    {
+        var safe = SanitizeName(appName);
+        var md = Path.Combine(_rootDir, safe.ToLowerInvariant(), $"{safe.ToUpperInvariant()}.md");
+        if (!File.Exists(md)) return false;
+        var existing = ParseSections(File.ReadAllText(md));
+        int removed = existing.RemoveAll(s => s.WorkflowName.Equals(workflowName, StringComparison.OrdinalIgnoreCase));
+        if (removed == 0) return false;
+        WriteSections(md, appName, existing);
+        return true;
+    }
+
+    public string RetrieveRelevantSections(string appName, string query, int maxChars = 1800)
+    {
+        var path = GetAppFilePath(appName);
+        if (!File.Exists(path)) return string.Empty;
+
+        var sections = ParseSections(File.ReadAllText(path));
+        if (sections.Count == 0) return string.Empty;
+
+        var terms = query.Split([' ', ',', '.', ':', ';', '/', '\\'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .Where(t => t.Length >= 2)
+            .Select(t => t.ToLowerInvariant())
+            .ToHashSet();
+
+        var ranked = sections
+            .Select(s =>
+            {
+                var hay = $"{s.WorkflowName} {s.Body}".ToLowerInvariant();
+                int score = terms.Count(t => hay.Contains(t, StringComparison.Ordinal));
+                if (s.Provenance == MemoryProvenance.VerifiedPc) score += 1;
+                if (s.Provenance == MemoryProvenance.Stale) score -= 1;
+                return (Section: s, Score: score);
+            })
+            .OrderByDescending(x => x.Score)
+            .Take(2)
+            .Select(x => x.Section);
+
+        var sb = new StringBuilder();
+        foreach (var sec in ranked)
+        {
+            var block = FormatSection(sec);
+            if (sb.Length + block.Length > maxChars) break;
+            sb.AppendLine(block);
+        }
+        return sb.ToString().Trim();
+    }
+
+    public int MarkStaleIfVersionChanged(string appName, string currentVersion)
+    {
+        var path = GetAppFilePath(appName);
+        if (!File.Exists(path)) return 0;
+
+        var sections = ParseSections(File.ReadAllText(path));
+        int changed = 0;
+        for (int i = 0; i < sections.Count; i++)
+        {
+            var s = sections[i];
+            if (s.Provenance == MemoryProvenance.VerifiedPc &&
+                !string.Equals(s.AppVersion, currentVersion, StringComparison.OrdinalIgnoreCase))
+            {
+                sections[i] = s with { Provenance = MemoryProvenance.Stale };
+                changed++;
+            }
+        }
+        if (changed > 0) WriteSections(path, appName, sections);
+        return changed;
+    }
+
+    public static List<AppMemorySection> ParseSections(string markdown)
+    {
+        var result = new List<AppMemorySection>();
+        var lines = markdown.Split(["\r\n", "\n"], StringSplitOptions.None);
+        string? wf = null;
+        var prov = MemoryProvenance.Inferred;
+        string ver = "unknown";
+        string date = "";
+        string? src = null;
+        var body = new StringBuilder();
+
+        void Flush()
+        {
+            if (wf is not null)
+            {
+                result.Add(new AppMemorySection(wf, prov, ver, date, src, body.ToString().Trim()));
+                wf = null;
+                body.Clear();
+            }
+        }
+
+        foreach (var line in lines)
+        {
+            if (line.StartsWith("## [Workflow:", StringComparison.OrdinalIgnoreCase))
+            {
+                Flush();
+                var end = line.IndexOf(']');
+                wf = end > 13 ? line[13..end].Trim() : line[13..].Trim();
+                prov = MemoryProvenance.Inferred;
+                ver = "unknown";
+                date = "";
+                src = null;
+            }
+            else if (wf is not null && line.StartsWith("Provenance:", StringComparison.OrdinalIgnoreCase))
+            {
+                if (line.Contains("STALE", StringComparison.OrdinalIgnoreCase)) prov = MemoryProvenance.Stale;
+                else if (line.Contains("VERIFIED-PC", StringComparison.OrdinalIgnoreCase)) prov = MemoryProvenance.VerifiedPc;
+                else if (line.Contains("RESEARCHED", StringComparison.OrdinalIgnoreCase)) prov = MemoryProvenance.Researched;
+                else prov = MemoryProvenance.Inferred;
+
+                var parts = line.Split('|', StringSplitOptions.TrimEntries);
+                foreach (var p in parts)
+                {
+                    if (p.StartsWith("v", StringComparison.OrdinalIgnoreCase)) ver = p;
+                    else if (Regex.IsMatch(p, @"^\d{4}-\d{2}-\d{2}$")) date = p;
+                    else if (p.StartsWith("http", StringComparison.OrdinalIgnoreCase)) src = p;
+                }
+            }
+            else if (wf is not null)
+            {
+                body.AppendLine(line);
+            }
+        }
+        Flush();
+        return result;
+    }
+
+    private static void WriteSections(string path, string appName, List<AppMemorySection> sections)
+    {
+        var sb = new StringBuilder();
+        sb.AppendLine($"# App Memory: {appName}");
+        sb.AppendLine();
+        foreach (var sec in sections)
+        {
+            sb.AppendLine(FormatSection(sec));
+            sb.AppendLine();
+        }
+        File.WriteAllText(path, sb.ToString());
+    }
+
+    private static string FormatSection(AppMemorySection s)
+    {
+        var tag = s.Provenance switch
+        {
+            MemoryProvenance.VerifiedPc => "VERIFIED-PC",
+            MemoryProvenance.Researched => "RESEARCHED",
+            MemoryProvenance.Stale => "STALE",
+            _ => "INFERRED"
+        };
+        var meta = string.IsNullOrWhiteSpace(s.SourceUrl)
+            ? $"[{tag} | {s.AppVersion} | {s.LastVerifiedDate}]"
+            : $"[{tag} | {s.AppVersion} | {s.LastVerifiedDate} | {s.SourceUrl}]";
+        return $"## [Workflow: {s.WorkflowName}]\nProvenance: {meta}\n{s.Body}";
+    }
+
+    private static string SanitizeName(string raw) =>
+        new(raw.Where(c => char.IsLetterOrDigit(c) || c is '-' or '_').ToArray());
+}

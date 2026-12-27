@@ -1,0 +1,963 @@
+using System.Diagnostics;
+using System.IO;
+using System.Text;
+using System.Windows;
+using System.Windows.Interop;
+using DesktopPilot.App.Native;
+using DesktopPilot.App.UI;
+using DesktopPilot.Core.Acp;
+using DesktopPilot.Core.Audit;
+using DesktopPilot.Core.Commands;
+using DesktopPilot.Core.Mcp;
+using DesktopPilot.Core.Memory;
+using DesktopPilot.Core.Privacy;
+using DesktopPilot.Core.Safety;
+using DesktopPilot.Core.Settings;
+using DesktopPilot.Core.Voice;
+
+namespace DesktopPilot.App;
+
+public partial class App : System.Windows.Application
+{
+    private NexusEngineHost? _nexusHost;
+    private McpBridgeServer? _bridge;
+    private AcpSessionClient? _acp;
+    private OverlayWindow? _overlay;
+    private PillWindow? _pill;
+    private TrayController? _tray;
+    private ToastNotifier? _toast;
+    private MemoryViewerWindow? _memoryViewer;
+    private HotkeyManager? _hotkeys;
+    private AuditLogger? _audit;
+    private SafetyPolicy? _policy;
+    private AppMemoryStore? _memory;
+    private SensitiveSessionState? _sensitiveState;
+    private UserPreferencesStore? _prefsStore;
+    private UserPreferences _prefs = new();
+    private SessionQuotaTracker? _quota;
+    private TaskAnalyticsStore? _analytics;
+    private WhisperNetVoiceProvider? _voice;
+    private WinMmAudioRecorder? _recorder;
+    private bool _isPttBusy;
+    private volatile bool _turnActive;
+    private Task? _activeTurnTask;
+    private StringBuilder? _activeTurnBuffer;
+    private int _mcpToolCount;
+    private int _turnToolCalls;
+    private Mutex? _singleInstanceMutex;
+
+    protected override async void OnStartup(StartupEventArgs e)
+    {
+        base.OnStartup(e);
+        DispatcherUnhandledException += (_, exArgs) =>
+        {
+            _audit?.Log("ui_unhandled_exception", new System.Text.Json.Nodes.JsonObject { ["error"] = exArgs.Exception.Message });
+            _pill?.SetState("Error", "#EF4444", readyForInput: true, isThinkingOrActing: false);
+            _pill?.SetOutput($"UI error: {exArgs.Exception.Message}");
+            _pill?.ShowModal(focusInput: false);
+            exArgs.Handled = true;
+        };
+
+        if (e.Args.Contains("--doctor"))
+        {
+            var ok = await RunDoctorAsync();
+            Shutdown(ok ? 0 : 1);
+            return;
+        }
+
+        if (e.Args.Contains("--voice-bench"))
+        {
+            string? customAudioDir = null;
+            for (int i = 0; i < e.Args.Length - 1; i++)
+            {
+                if (e.Args[i] == "--voice-bench" && !e.Args[i + 1].StartsWith("--", StringComparison.Ordinal))
+                    customAudioDir = e.Args[i + 1];
+            }
+            var ok = await RunVoiceBenchAsync(customAudioDir);
+            Shutdown(ok ? 0 : 1);
+            return;
+        }
+
+        if (e.Args.Contains("--smoke-test"))
+        {
+            string? previewDir = null;
+            for (int i = 0; i < e.Args.Length - 1; i++)
+            {
+                if (e.Args[i] == "--preview-states") previewDir = e.Args[i + 1];
+            }
+            var ok = await RunSmokeTestAsync(previewDir);
+            Shutdown(ok ? 0 : 1);
+            return;
+        }
+
+        _singleInstanceMutex = new Mutex(true, "Local\\AntigravityDesktopPilot_SingleInstance", out bool createdNew);
+        if (!createdNew)
+        {
+            System.Windows.MessageBox.Show(
+                "Antigravity Desktop Pilot is already running in the system tray.",
+                "Antigravity Desktop Pilot",
+                MessageBoxButton.OK,
+                MessageBoxImage.Information);
+            Shutdown(0);
+            return;
+        }
+
+        await StartInteractiveAsync();
+    }
+
+    private static string ResolveNexusExePath()
+    {
+        var baseDir = AppContext.BaseDirectory;
+        string[] candidates =
+        [
+            Path.Combine(baseDir, "vendor", "nexus-windows", "NexusWindows.exe"),
+            Path.GetFullPath(Path.Combine(baseDir, "..", "..", "..", "..", "..", "vendor", "nexus-windows", "NexusWindows.exe"))
+        ];
+        return candidates.FirstOrDefault(File.Exists)
+            ?? throw new FileNotFoundException("Pinned NexusWindows.exe not found under vendor/nexus-windows.");
+    }
+
+    private static string ResolveBridgeExePath()
+    {
+        var baseDir = AppContext.BaseDirectory;
+        var path = Path.Combine(baseDir, "DesktopPilot.Bridge.exe");
+        if (File.Exists(path)) return path;
+        throw new FileNotFoundException($"DesktopPilot.Bridge.exe not found at '{path}'.");
+    }
+
+    private static string ResolveWhisperModelPath()
+    {
+        var baseDir = AppContext.BaseDirectory;
+        string[] candidates =
+        [
+            Path.Combine(baseDir, "vendor", "whisper-models", "ggml-small-q5_1.bin"),
+            Path.GetFullPath(Path.Combine(baseDir, "..", "..", "..", "..", "..", "vendor", "whisper-models", "ggml-small-q5_1.bin"))
+        ];
+        return candidates.FirstOrDefault(File.Exists) ?? candidates[1];
+    }
+
+    private async Task StartInteractiveAsync()
+    {
+        _audit = new AuditLogger();
+        _prefsStore = new UserPreferencesStore();
+        _prefs = _prefsStore.Load();
+        _quota = new SessionQuotaTracker();
+        _analytics = new TaskAnalyticsStore();
+        _sensitiveState = new SensitiveSessionState();
+
+        _policy = new SafetyPolicy
+        {
+            AllowGuardedVisualFallback = _prefs.VisualFallbackEnabled,
+            AllowGuardedForeground = true
+        };
+        _memory = new AppMemoryStore();
+        _memory.EnsureStarterMemories();
+        _voice = new WhisperNetVoiceProvider(ResolveWhisperModelPath());
+        if (_voice.IsAvailable) _ = _voice.WarmUpAsync();
+
+        _overlay = new OverlayWindow();
+        _overlay.Show();
+        _overlay.ClearIntent();
+
+        _pill = new PillWindow();
+        _pill.SetInitialPosition(_prefs.OrbLeft, _prefs.OrbTop);
+        _pill.Show();
+        _pill.SelectModelById(_prefs.SelectedModel);
+        _pill.SetState("Starting…", "#F59E0B", readyForInput: false);
+
+        var pillHwnd = new WindowInteropHelper(_pill).Handle;
+        _hotkeys = new HotkeyManager(pillHwnd);
+        _hotkeys.TogglePressed += TogglePill;
+        _hotkeys.EmergencyStopPressed += TriggerEmergencyStop;
+        _hotkeys.PttPressed += async () => await TogglePttAsync();
+
+        _tray = new TrayController(_audit, _memory.RootDirectory);
+        _toast = new ToastNotifier(_tray, Dispatcher);
+        _toast.ToastClicked += () => _pill.ShowModal(focusInput: true);
+        _toast.ToastReplyReceived += async reply => await HandlePromptAsync(reply);
+
+        _tray.TogglePillRequested += TogglePill;
+        _tray.NewSessionRequested += async () => await ResetSessionAsync();
+        _tray.SensitiveSessionRequested += async () => await StartSensitiveSessionAsync();
+        _tray.MemoryViewerRequested += OpenMemoryViewer;
+        _tray.ToggleVisualFallbackRequested += () => ToggleVisualFallback();
+        _tray.ToggleBringToFrontRequested += ToggleBringToFront;
+        _tray.ToggleToastsRequested += ToggleToasts;
+        _tray.EmergencyStopRequested += TriggerEmergencyStop;
+        _tray.ExitRequested += async () => await ShutdownCleanlyAsync();
+        _tray.SyncToggleStates(_prefs.VisualFallbackEnabled, _prefs.BringLaunchedAppsToFront, _prefs.EnableWindowsToasts);
+
+        _pill.StopRequested += TriggerEmergencyStop;
+        _pill.PttToggleRequested += async () => await TogglePttAsync();
+        _pill.NewSessionRequested += ResetSessionAsync;
+        _pill.SensitiveSessionRequested += async () => await StartSensitiveSessionAsync();
+        _pill.EndSensitiveSessionRequested += EndSensitiveSessionAsync;
+        _pill.MemoryViewerRequested += OpenMemoryViewer;
+        _pill.QuotaRefreshRequested += RefreshQuotaPanelAsync;
+        _pill.VisualFallbackToggled += enabled => ToggleVisualFallback(enabled);
+        _pill.PositionChanged += (left, top) =>
+        {
+            _prefs = _prefs with { OrbLeft = left, OrbTop = top };
+            _prefsStore?.Save(_prefs);
+        };
+        _pill.ModelChanged += async modelId =>
+        {
+            _prefs = _prefs with { SelectedModel = modelId };
+            _prefsStore?.Save(_prefs);
+            if (_acp is not null) await _acp.SetModelAsync(modelId);
+        };
+        _pill.PromptSubmitted += HandlePromptAsync;
+
+        try
+        {
+            _nexusHost = new NexusEngineHost(ResolveNexusExePath());
+            await _nexusHost.StartAndWarmAsync();
+
+            _bridge = new McpBridgeServer(new NexusMcpBackend(_nexusHost), _policy, _audit, _memory, keyBurstInjector: new Win32KeyBurstInjector(), sensitiveState: _sensitiveState);
+            _bridge.BringLaunchedAppsToFront = _prefs.BringLaunchedAppsToFront;
+            _bridge.LaunchedWindowActivated = WindowFocusHelper.BringToFront;
+            _bridge.WindowRectResolver = WindowFocusHelper.TryGetWindowRect;
+            _bridge.SensitiveImageCropper = SensitiveImageHelper.CropToScopeInRam;
+            _bridge.SensitiveSessionPaused += reason => Dispatcher.BeginInvoke(async () =>
+            {
+                bool resume = await _pill.RequestSensitiveActionAsync($"Sensitive Session paused: {reason} Click Allow to resume or Deny to end.");
+                if (resume) _sensitiveState?.Resume();
+                else await EndSensitiveSessionAsync();
+            });
+            _bridge.ScopeExpansionRequested += desc => Dispatcher.BeginInvoke(async () =>
+            {
+                bool allow = await _pill.RequestSensitiveActionAsync($"Scope expansion requested: {desc} Allow expanding to full window for this session?");
+                if (allow && _sensitiveState?.ActiveScope is { } sc && WindowFocusHelper.TryGetWindowRect(sc.Hwnd) is { W: > 0, H: > 0 } wr)
+                {
+                    var fullRect = new ScopeRect(wr.X, wr.Y, wr.W, wr.H);
+                    _sensitiveState.ExpandRect(fullRect);
+                    _overlay?.SetScopeBorder(fullRect);
+                }
+            });
+            _bridge.OverlayIntentRaised += intent => Dispatcher.BeginInvoke(() => _overlay.ShowIntent(intent));
+            _bridge.McpToolsListed += count =>
+            {
+                _mcpToolCount = count;
+                _pill.SetFooter($"MCP: Ready ({count} tools) | Visual: {(_policy.AllowGuardedVisualFallback ? "ON" : "OFF")} | Toggle: {_hotkeys.ActiveToggleHotkey} | PTT: {_hotkeys.ActivePttHotkey} | E-Stop: {_hotkeys.ActiveStopHotkey}");
+            };
+            _bridge.ConfirmWithLeaseAsync = (_, reason, canLease) => _pill.RequestApprovalDecisionAsync(reason, canLease);
+            _bridge.Start();
+
+            _acp = new AcpSessionClient(memory: _memory);
+            _acp.TextChunkReceived += chunk =>
+            {
+                if (_activeTurnBuffer is null) return;
+                _activeTurnBuffer.Append(chunk);
+                _pill.SetOutput(_activeTurnBuffer.ToString());
+            };
+            _acp.ThoughtChunkReceived += thought => _pill.SetThought(thought);
+            _acp.ToolCallReceived += title =>
+            {
+                if (title.Contains(".gemini/antigravity-cli", StringComparison.OrdinalIgnoreCase) ||
+                    title.Contains(@".gemini\antigravity-cli", StringComparison.OrdinalIgnoreCase))
+                {
+                    return;
+                }
+                _turnToolCalls++;
+                var shortTitle = title.Replace("MCP Tool ", "");
+                _pill.AddStepChip(shortTitle);
+                _pill.SetState($"Acting: {shortTitle}", "#38BDF8", readyForInput: false, isThinkingOrActing: true);
+            };
+            _acp.PermissionRequested += async req =>
+            {
+                bool isPilot = IsPilotMcpTool(req.Title);
+                bool allow = isPilot ||
+                    (_sensitiveState?.IsActive != true && await _pill.RequestApprovalAsync($"Non-pilot tool '{req.Title}'. Allow?"));
+                var opt = req.Options.FirstOrDefault(o =>
+                    o.OptionId.Contains(allow ? "allow" : "deny", StringComparison.OrdinalIgnoreCase)).OptionId
+                    ?? req.Options.LastOrDefault().OptionId
+                    ?? "deny";
+                req.Decision.TrySetResult(opt);
+            };
+
+            await _acp.StartAsync(ResolveBridgeExePath(), _bridge.Port, _bridge.AuthToken);
+            if (!string.Equals(_acp.ActiveModel, _prefs.SelectedModel, StringComparison.OrdinalIgnoreCase))
+                await _acp.SetModelAsync(_prefs.SelectedModel);
+
+            _pill.SetState("Idle", "#38BDF8", readyForInput: true);
+            _pill.SetVisualFallbackState(_policy.AllowGuardedVisualFallback);
+            _pill.SetFooter($"MCP: {(_mcpToolCount > 0 ? $"{_mcpToolCount} tools" : "Connected")} | {_acp.ActiveModel} | Visual: {(_policy.AllowGuardedVisualFallback ? "ON" : "OFF")} | Focus: {(_bridge.BringLaunchedAppsToFront ? "ON" : "OFF")} | WDA: {_overlay.CaptureExcluded}");
+        }
+        catch (Exception ex)
+        {
+            _audit.Log("startup_error", new System.Text.Json.Nodes.JsonObject { ["error"] = ex.Message });
+            _pill.SetState("Error", "#EF4444", readyForInput: false);
+            _pill.SetOutput(ex.Message);
+        }
+    }
+
+    private async Task StartSensitiveSessionAsync()
+    {
+        if (_sensitiveState is null || _acp is null || _bridge is null || _audit is null || _pill is null || _overlay is null) return;
+        if (_sensitiveState.IsActive)
+        {
+            await EndSensitiveSessionAsync();
+            return;
+        }
+
+        var setup = new SensitiveSetupWindow();
+        var scope = await setup.ShowAndConfigureAsync();
+        if (scope is null) return;
+
+        _pill.SetState("Starting Sensitive…", "#A855F7", readyForInput: false, isThinkingOrActing: true);
+        _pill.ClearStepChips();
+        _pill.ClearThought();
+        _pill.SetOutput("");
+
+        try
+        {
+            _acp.IsSensitiveMode = true;
+            await _acp.ResetSessionAsync();
+            _bridge.ResetTurnState();
+            _quota?.ResetSession();
+            _audit.BeginSensitiveSession();
+            _sensitiveState.Start(scope);
+            _overlay.SetScopeBorder(scope.Rect);
+            _pill.SetSensitiveMode(true);
+            _pill.SetState("Sensitive", "#A855F7", readyForInput: true, isThinkingOrActing: false);
+            _pill.SetOutput("🔒 Sensitive Session active. Only the approved region is visible.");
+            _pill.ShowModal(focusInput: true);
+        }
+        catch (Exception ex)
+        {
+            await EndSensitiveSessionAsync();
+            _pill.SetState("Error", "#EF4444", readyForInput: true, isThinkingOrActing: false);
+            _pill.SetOutput($"Sensitive Session start failed: {ex.Message}");
+        }
+    }
+
+    private async Task EndSensitiveSessionAsync()
+    {
+        var sensitiveSessionId = _acp?.SessionId;
+        _bridge?.EndSensitiveSessionAndClear();
+        _overlay?.SetScopeBorder(null);
+        _pill?.SetSensitiveMode(false);
+        if (_acp is not null)
+        {
+            _acp.IsSensitiveMode = false;
+            try { await _acp.ResetSessionAsync(); } catch { }
+        }
+        _ = AcpSessionClient.DeleteConversationAsync(sensitiveSessionId);
+        _pill?.SetState("Idle", "#38BDF8", readyForInput: true, isThinkingOrActing: false);
+        _pill?.SetOutput("Sensitive Session ended and local state cleared.");
+    }
+
+    private void OpenMemoryViewer()
+    {
+        if (_memory is null) return;
+        Dispatcher.Invoke(() =>
+        {
+            if (_memoryViewer is { IsLoaded: true })
+            {
+                _memoryViewer.Activate();
+                return;
+            }
+            _memoryViewer = new MemoryViewerWindow(_memory);
+            _memoryViewer.Closed += (_, _) => _memoryViewer = null;
+            _memoryViewer.Show();
+        });
+    }
+
+    private async Task RefreshQuotaPanelAsync()
+    {
+        if (_pill is null || _quota is null || _acp is null) return;
+        _pill.UpdateSessionQuota(_quota, _acp.ActiveModel, _prefs.SessionTokenWarningThreshold);
+        if (_analytics is not null)
+            _pill.UpdateModelAnalytics(_analytics.GetModelSummaries());
+        _pill.SetAccountQuotaLoading();
+        var snap = await AgyUsageClient.FetchAsync();
+        _pill.UpdateAccountQuota(snap);
+    }
+
+    private void ToggleBringToFront()
+    {
+        if (_bridge is null) return;
+        _bridge.BringLaunchedAppsToFront = !_bridge.BringLaunchedAppsToFront;
+        _prefs = _prefs with { BringLaunchedAppsToFront = _bridge.BringLaunchedAppsToFront };
+        _prefsStore?.Save(_prefs);
+        _tray?.SyncToggleStates(_prefs.VisualFallbackEnabled, _prefs.BringLaunchedAppsToFront, _prefs.EnableWindowsToasts);
+        _pill?.SetFooter($"Launch Focus: {(_bridge.BringLaunchedAppsToFront ? "ON" : "OFF")} | Visual: {(_policy?.AllowGuardedVisualFallback == true ? "ON" : "OFF")}");
+    }
+
+    private void ToggleToasts()
+    {
+        _prefs = _prefs with { EnableWindowsToasts = !_prefs.EnableWindowsToasts };
+        _prefsStore?.Save(_prefs);
+        _tray?.SyncToggleStates(_prefs.VisualFallbackEnabled, _prefs.BringLaunchedAppsToFront, _prefs.EnableWindowsToasts);
+        _pill?.SetFooter($"Windows Toasts: {(_prefs.EnableWindowsToasts ? "ON" : "OFF")}");
+    }
+
+    private static bool IsPilotMcpTool(string title) => title is
+        "MCP Tool windows" or "MCP Tool window" or "MCP Tool look" or
+        "MCP Tool act" or "MCP Tool launch" or "MCP Tool memory_read" or "MCP Tool memory_save" or
+        "MCP Tool key_burst" or "MCP Tool repeat_until";
+
+    private async Task ResetSessionAsync()
+    {
+        if (_acp is null || _pill is null) return;
+        if (_sensitiveState?.IsActive == true)
+        {
+            await EndSensitiveSessionAsync();
+            return;
+        }
+        _pill.SetState("Resetting…", "#F59E0B", readyForInput: false, isThinkingOrActing: true);
+        _pill.ClearStepChips();
+        _pill.ClearThought();
+        _pill.SetOutput("");
+        try
+        {
+            await _acp.ResetSessionAsync();
+            _bridge?.ResetTurnState();
+            _quota?.ResetSession();
+            _pill.SetQuotaWarning(false);
+            _pill.SetState("Idle", "#38BDF8", readyForInput: true, isThinkingOrActing: false);
+            _pill.SetOutput("New session ready.");
+            if (_quota is not null)
+            {
+                _pill.SetFooter(_quota.FormatCompactSummary(_acp.ActiveModel));
+                _pill.UpdateSessionQuota(_quota, _acp.ActiveModel, _prefs.SessionTokenWarningThreshold);
+            }
+        }
+        catch (Exception ex)
+        {
+            _pill.SetState("Error", "#EF4444", readyForInput: true, isThinkingOrActing: false);
+            _pill.SetOutput($"Session reset failed: {ex.Message}");
+        }
+    }
+
+    private void ToggleVisualFallback(bool? explicitState = null)
+    {
+        if (_policy is null || _pill is null || _hotkeys is null) return;
+        _policy.AllowGuardedVisualFallback = explicitState ?? !_policy.AllowGuardedVisualFallback;
+        _prefs = _prefs with { VisualFallbackEnabled = _policy.AllowGuardedVisualFallback };
+        _prefsStore?.Save(_prefs);
+        _tray?.SyncToggleStates(_prefs.VisualFallbackEnabled, _prefs.BringLaunchedAppsToFront, _prefs.EnableWindowsToasts);
+        _pill.SetVisualFallbackState(_policy.AllowGuardedVisualFallback);
+        _pill.SetFooter($"MCP: {_mcpToolCount} tools | Visual: {(_policy.AllowGuardedVisualFallback ? "ON" : "OFF")} | Toggle: {_hotkeys.ActiveToggleHotkey} | PTT: {_hotkeys.ActivePttHotkey} | E-Stop: {_hotkeys.ActiveStopHotkey}");
+    }
+
+    private async Task HandlePromptAsync(string prompt)
+    {
+        if (_acp is null || _bridge is null || _pill is null || _overlay is null || _nexusHost is null) return;
+
+        var slashCmd = SlashCommandRouter.TryParse(prompt);
+        if (slashCmd != SlashCommandKind.None)
+        {
+            await HandleSlashCommandAsync(slashCmd);
+            return;
+        }
+
+        if (_turnActive)
+        {
+            _pill.SetState("Steering…", "#F59E0B", readyForInput: false, isThinkingOrActing: true);
+            await _acp.CancelAsync();
+            if (_activeTurnTask is not null)
+            {
+                await Task.WhenAny(_activeTurnTask, Task.Delay(2500));
+            }
+        }
+
+        _turnActive = true;
+        var tcs = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _activeTurnTask = tcs.Task;
+
+        _bridge.IsStopped = false;
+        _bridge.ResetTurnState();
+        _turnToolCalls = 0;
+        _activeTurnBuffer = new StringBuilder();
+        _pill.ClearStepChips();
+        _pill.ClearThought();
+        _pill.SetThinkingMode();
+        _pill.SetBusyMode(true);
+        _pill.SetOutput("");
+
+        var turnSw = Stopwatch.StartNew();
+        var beforeQuotaTask = AgyUsageClient.FetchAsync();
+
+        try
+        {
+            bool engineCrashed = !_nexusHost.IsRunning || !_acp.IsRunning;
+            if (!_nexusHost.IsRunning)
+                await _nexusHost.StartAndWarmAsync();
+            if (!_acp.IsRunning)
+                await _acp.ResetSessionAsync();
+
+            if (engineCrashed && _sensitiveState?.IsActive == true)
+            {
+                await EndSensitiveSessionAsync();
+                _pill.SetBusyMode(false);
+                _pill.SetOutput("Engine recovered after interruption — Sensitive Session was ended for safety.");
+                _pill.ShowModal(focusInput: false);
+                return;
+            }
+
+            if (_sensitiveState?.ActiveScope is { } activeScope && activeScope.RedactionOptions.RedactPrompts)
+            {
+                prompt = _sensitiveState.Redactor.Redact(prompt, activeScope.RedactionOptions);
+            }
+
+            var (stopReason, usage) = await _acp.SendPromptAsync(prompt);
+            turnSw.Stop();
+
+            var beforeQuota = await beforeQuotaTask;
+            var afterQuota = await AgyUsageClient.FetchAsync();
+            var (d5h, dWk, r5h, rWk) = TaskAnalyticsStore.ComputeQuotaDelta(beforeQuota, afterQuota);
+
+            bool inSensitive = _sensitiveState?.IsActive == true;
+            _overlay.ClearIntent();
+            _pill.ClearThought();
+            _pill.SetBusyMode(false);
+            if (inSensitive)
+                _pill.SetState("Sensitive", "#A855F7", readyForInput: true, isThinkingOrActing: false);
+            else
+                _pill.SetState("Idle", "#38BDF8", readyForInput: true, isThinkingOrActing: false);
+            var replySummary = _activeTurnBuffer.Length == 0 ? $"Done ({stopReason})." : _activeTurnBuffer.ToString();
+            if (_activeTurnBuffer.Length == 0) _pill.SetOutput(replySummary);
+
+            if (_analytics is not null && _sensitiveState?.IsActive != true)
+            {
+                var preview = prompt.Replace('\r', ' ').Replace('\n', ' ').Trim();
+                if (preview.Length > 60) preview = preview[..60];
+                _analytics.Append(new TaskAnalyticsEntry(
+                    DateTime.UtcNow,
+                    _acp.ActiveModel,
+                    preview,
+                    turnSw.ElapsedMilliseconds,
+                    _turnToolCalls,
+                    usage?.InputTokens ?? 0,
+                    usage?.CachedReadTokens ?? 0,
+                    usage?.OutputTokens ?? 0,
+                    usage?.ThoughtTokens ?? 0,
+                    usage?.TotalTokens ?? 0,
+                    d5h,
+                    dWk,
+                    r5h,
+                    rWk,
+                    stopReason));
+                _pill.UpdateModelAnalytics(_analytics.GetModelSummaries());
+            }
+
+            _pill.UpdateAccountQuota(afterQuota);
+            _pill.UpdateTaskDelta(d5h, dWk, turnSw.ElapsedMilliseconds);
+
+            var deltaTag = (d5h.HasValue || dWk.HasValue)
+                ? $" | Δ 5h:-{d5h ?? 0:0.##}% Wk:-{dWk ?? 0:0.##}%"
+                : "";
+
+            if (usage is not null && _quota is not null)
+            {
+                _quota.RecordTurn(usage);
+                var health = _quota.GetContextHealth(_prefs.SessionTokenWarningThreshold);
+                _pill.SetQuotaWarning(health == "Reset Recommended",
+                    health == "Reset Recommended" ? $"Session {_quota.SessionTotalTokens:N0} tokens — click + New to reset context" : null);
+                _pill.SetFooter($"{_quota.FormatCompactSummary(_acp.ActiveModel)}{deltaTag} | {health}");
+                _pill.UpdateSessionQuota(_quota, _acp.ActiveModel, _prefs.SessionTokenWarningThreshold);
+            }
+            else if (!string.IsNullOrEmpty(deltaTag))
+            {
+                _pill.SetFooter($"{_acp.ActiveModel} | {turnSw.ElapsedMilliseconds / 1000.0:0.1}s{deltaTag}");
+            }
+            _pill.ShowModal(focusInput: false);
+            if (_prefs.EnableWindowsToasts)
+            {
+                if (inSensitive)
+                    _toast?.ShowToast("Desktop Pilot", "Sensitive task finished.", withReplyBox: false);
+                else
+                    _toast?.ShowToast("Desktop Pilot", replySummary, withReplyBox: true);
+            }
+            else
+            {
+                _tray?.ShowBalloon("Desktop Pilot", inSensitive ? "Sensitive task finished." : $"Finished ({stopReason}).");
+            }
+        }
+        catch (Exception ex)
+        {
+            _overlay.ClearIntent();
+            _pill.ClearThought();
+            _pill.SetBusyMode(false);
+            _pill.SetState("Error", "#EF4444", readyForInput: true, isThinkingOrActing: false);
+            _pill.SetOutput(ex.Message);
+            _pill.ShowModal(focusInput: false);
+        }
+        finally
+        {
+            _activeTurnBuffer = null;
+            _turnActive = false;
+            tcs.TrySetResult();
+        }
+    }
+
+    private void TogglePill() => _pill?.ToggleModal();
+
+    private async Task TogglePttAsync()
+    {
+        if (_isPttBusy || _pill is null) return;
+
+        if (_recorder?.IsRecording == true)
+        {
+            _isPttBusy = true;
+            try
+            {
+                _pill.SetRecordingMode(false);
+                _pill.SetState("Transcribing…", "#818CF8", readyForInput: false, isThinkingOrActing: true);
+                using var wav = _recorder.StopAndBuildWav();
+                var text = _voice is not null ? await _voice.TranscribeWavStreamAsync(wav) : null;
+                if (!string.IsNullOrWhiteSpace(text))
+                {
+                    await HandlePromptAsync(text);
+                }
+                else
+                {
+                    _pill.SetState("Idle", "#38BDF8", readyForInput: true, isThinkingOrActing: false);
+                    _pill.SetOutput("No speech detected.");
+                    _pill.ShowModal(focusInput: false);
+                }
+            }
+            catch (Exception ex)
+            {
+                _pill.SetState("Error", "#EF4444", readyForInput: true, isThinkingOrActing: false);
+                _pill.SetOutput($"Voice error: {ex.Message}");
+                _pill.ShowModal(focusInput: false);
+            }
+            finally
+            {
+                _isPttBusy = false;
+            }
+            return;
+        }
+
+        if (_voice is null || !_voice.IsAvailable)
+        {
+            _pill.SetOutput("Local Whisper model not found under vendor/whisper-models/ggml-small-q5_1.bin.");
+            _pill.ShowModal(focusInput: false);
+            return;
+        }
+
+        if (WinMmAudioRecorder.GetInputDeviceCount() <= 0)
+        {
+            _pill.SetOutput("No Windows microphone input device detected.");
+            _pill.ShowModal(focusInput: false);
+            return;
+        }
+
+        try
+        {
+            _recorder ??= new WinMmAudioRecorder();
+            _recorder.Start();
+            _pill.SetRecordingMode(true);
+        }
+        catch (Exception ex)
+        {
+            _pill.SetRecordingMode(false);
+            _pill.SetOutput($"Mic error: {ex.Message}");
+            _pill.ShowModal(focusInput: false);
+        }
+    }
+
+    private async Task HandleSlashCommandAsync(SlashCommandKind cmd)
+    {
+        if (_pill is null) return;
+        switch (cmd)
+        {
+            case SlashCommandKind.Help:
+                _pill.SetOutput(SlashCommandRouter.HelpText);
+                _pill.ShowModal(focusInput: true);
+                break;
+            case SlashCommandKind.NewSession:
+                await ResetSessionAsync();
+                break;
+            case SlashCommandKind.ToggleSensitive:
+                await StartSensitiveSessionAsync();
+                break;
+            case SlashCommandKind.OpenQuota:
+                await _pill.ToggleQuotaPanelAsync();
+                break;
+            case SlashCommandKind.OpenMemory:
+                OpenMemoryViewer();
+                break;
+            case SlashCommandKind.ToggleVisual:
+                ToggleVisualFallback();
+                _pill.SetOutput($"Guarded Visual Fallback: {(_policy?.AllowGuardedVisualFallback == true ? "ON" : "OFF")}.");
+                break;
+            case SlashCommandKind.ToggleFocus:
+                ToggleBringToFront();
+                _pill.SetOutput($"Bring Launched Apps to Front: {(_bridge?.BringLaunchedAppsToFront == true ? "ON" : "OFF")}.");
+                break;
+            case SlashCommandKind.ClearOutput:
+                _pill.ClearStepChips();
+                _pill.ClearThought();
+                _pill.SetOutput("Cleared.");
+                break;
+        }
+    }
+
+    private async Task<bool> RunDoctorAsync()
+    {
+        var agyPath = AcpSessionClient.ResolveDefaultAgyPath();
+        bool agyExists = File.Exists(agyPath);
+        string nexusPath = "";
+        bool nexusShaOk = false;
+        try
+        {
+            nexusPath = ResolveNexusExePath();
+            nexusShaOk = SafetyPolicy.VerifyEngineSha256(nexusPath);
+        }
+        catch { }
+
+        var whisperPath = ResolveWhisperModelPath();
+        bool whisperExists = File.Exists(whisperPath);
+        int micCount = WinMmAudioRecorder.GetInputDeviceCount();
+        var usage = agyExists ? await AgyUsageClient.FetchAsync(agyPath) : new AccountUsageSnapshot(DateTime.UtcNow, Array.Empty<QuotaGroup>(), "agy.exe not found");
+        bool agySignedIn = string.IsNullOrWhiteSpace(usage.Error) && usage.Groups.Count > 0;
+
+        Console.WriteLine($"DOCTOR_DOTNET: {Environment.Version}");
+        Console.WriteLine($"DOCTOR_AGY: exists={agyExists} signedIn={agySignedIn} path={agyPath}");
+        Console.WriteLine($"DOCTOR_NEXUS: verifiedSha256={nexusShaOk} path={(string.IsNullOrEmpty(nexusPath) ? "MISSING" : nexusPath)}");
+        Console.WriteLine($"DOCTOR_VOICE: modelExists={whisperExists} micDevices={micCount} path={whisperPath}");
+        Console.WriteLine($"DOCTOR_STATUS: {(agyExists && nexusShaOk ? "READY" : "NEEDS_SETUP")}");
+        return agyExists && nexusShaOk;
+    }
+
+    private async Task<bool> RunVoiceBenchAsync(string? customAudioDir = null)
+    {
+        var modelPath = ResolveWhisperModelPath();
+        if (!File.Exists(modelPath))
+        {
+            Console.WriteLine($"VOICE_BENCH_ERROR: Model not found at {modelPath}");
+            return false;
+        }
+
+        var audioDir = customAudioDir
+            ?? Environment.GetEnvironmentVariable("PILOT_VOICE_BENCH_DIR")
+            ?? Path.Combine(AppContext.BaseDirectory, "samples", "voice");
+        if (!Directory.Exists(audioDir))
+        {
+            Console.WriteLine($"VOICE_BENCH_ERROR: Audio directory not found at '{audioDir}'. Pass directory after --voice-bench or set PILOT_VOICE_BENCH_DIR.");
+            return false;
+        }
+
+        using var voice = new WhisperNetVoiceProvider(modelPath);
+        await voice.WarmUpAsync();
+        Console.WriteLine($"VOICE_BENCH_INIT: provider={voice.ProviderName} modelLoadMs={voice.ModelLoadMs} micDevices={WinMmAudioRecorder.GetInputDeviceCount()}");
+
+        int okCount = 0;
+        for (int i = 1; i <= 5; i++)
+        {
+            var wav = Path.Combine(audioDir, $"cmd{i}.wav");
+            if (!File.Exists(wav))
+            {
+                Console.WriteLine($"VOICE_BENCH_FILE: cmd{i}.wav MISSING");
+                continue;
+            }
+            var sw = Stopwatch.StartNew();
+            var text = await voice.TranscribeWavAsync(wav);
+            sw.Stop();
+            if (!string.IsNullOrWhiteSpace(text)) okCount++;
+            Console.WriteLine($"VOICE_BENCH_FILE: cmd{i}.wav ms={sw.ElapsedMilliseconds} text={text}");
+        }
+        Console.WriteLine($"VOICE_BENCH_SUMMARY: transcribed={okCount}/5");
+        return okCount == 5;
+    }
+
+    private async void TriggerEmergencyStop()
+    {
+        if (_recorder?.IsRecording == true)
+        {
+            using var _ = _recorder.StopAndBuildWav();
+            _pill?.SetRecordingMode(false);
+        }
+        if (_bridge is not null)
+        {
+            _bridge.IsStopped = true;
+            _bridge.RevokeLeases();
+        }
+        if (_acp is not null) await _acp.CancelAsync();
+        if (_sensitiveState?.IsActive == true)
+        {
+            await EndSensitiveSessionAsync();
+        }
+        _overlay?.ClearIntent();
+        _pill?.SetState("STOPPED", "#EF4444", readyForInput: true);
+        _audit?.Log("emergency_stop_triggered");
+    }
+
+    private async Task ShutdownCleanlyAsync()
+    {
+        if (_sensitiveState?.IsActive == true)
+        {
+            await EndSensitiveSessionAsync();
+        }
+        _hotkeys?.Dispose();
+        _tray?.Dispose();
+        _recorder?.Dispose();
+        _voice?.Dispose();
+        _overlay?.Close();
+        _pill?.Close();
+        if (_acp is not null) await _acp.DisposeAsync();
+        if (_bridge is not null) await _bridge.DisposeAsync();
+        if (_nexusHost is not null) await _nexusHost.DisposeAsync();
+        _singleInstanceMutex?.Dispose();
+        Shutdown(0);
+    }
+
+    private async Task<bool> RunSmokeTestAsync(string? previewDir)
+    {
+        var tempDir = Path.Combine(Path.GetTempPath(), $"desktop-pilot-smoke-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempDir);
+        var audit = new AuditLogger(Path.Combine(tempDir, "logs"));
+        var policy = new SafetyPolicy();
+        var memory = new AppMemoryStore(Path.Combine(tempDir, "memory"));
+
+        await using var nexus = new NexusEngineHost(ResolveNexusExePath(), Path.Combine(tempDir, "nexus"));
+        await nexus.StartAndWarmAsync();
+
+        await using var bridge = new McpBridgeServer(new NexusMcpBackend(nexus), policy, audit, memory);
+        int toolsListed = 0;
+        bridge.McpToolsListed += c => toolsListed = c;
+        bridge.Start();
+
+        var overlay = new OverlayWindow();
+        overlay.Show();
+        bool wdaOk = overlay.CaptureExcluded;
+        overlay.Close();
+
+        if (!string.IsNullOrWhiteSpace(previewDir))
+        {
+            Directory.CreateDirectory(previewDir);
+            var pill = new PillWindow();
+            pill.Show();
+            await Task.Delay(120);
+            pill.SetState("Idle", "#38BDF8", true, isThinkingOrActing: false);
+            await Task.Delay(80);
+            pill.RenderPreviewPng(Path.Combine(previewDir, "ui_1_idle_circle.png"));
+
+            pill.SetThinkingMode();
+            await Task.Delay(180);
+            pill.RenderPreviewPng(Path.Combine(previewDir, "ui_2_thinking_dots.png"));
+
+            pill.SetState("Idle", "#38BDF8", true, isThinkingOrActing: false);
+            pill.AddStepChip("launch");
+            pill.AddStepChip("windows");
+            pill.AddStepChip("look");
+            pill.SetOutput("افتح لوحة التحكم — Verified: 0 errors, UIA-first (0 images).");
+            pill.SetFooter("MCP: Ready (4 tools) | gemini-4-hydrogen-low | In: 7888 | Out: 148");
+            pill.ShowModal(focusInput: false);
+            await Task.Delay(120);
+            pill.RenderPreviewPng(Path.Combine(previewDir, "ui_3_response_modal.png"));
+            pill.Close();
+        }
+
+        // Create an unobtrusive, focus-safe WPF target window (no Notepad TabState residue, works on Win10 & Win11)
+        var editor = new System.Windows.Controls.TextBox
+        {
+            Name = "SmokeTextEditor",
+            AcceptsReturn = true,
+            FontSize = 14,
+            Margin = new Thickness(10, 4, 10, 10)
+        };
+        System.Windows.Automation.AutomationProperties.SetName(editor, "Smoke Text Editor");
+        System.Windows.Automation.AutomationProperties.SetAutomationId(editor, "SmokeTextEditor");
+
+        var panel = new System.Windows.Controls.DockPanel();
+        var header = new System.Windows.Controls.TextBlock
+        {
+            Text = "Desktop Pilot Smoke Test — auto-closing (do not close)",
+            FontSize = 11,
+            Margin = new Thickness(10, 8, 10, 2)
+        };
+        System.Windows.Controls.DockPanel.SetDock(header, System.Windows.Controls.Dock.Top);
+        panel.Children.Add(header);
+        panel.Children.Add(editor);
+
+        var workArea = SystemParameters.WorkArea;
+        var smokeWin = new Window
+        {
+            Title = "DesktopPilot Smoke Target",
+            Width = 380,
+            Height = 140,
+            Left = Math.Max(workArea.Left + 16, workArea.Right - 400),
+            Top = Math.Max(workArea.Top + 16, workArea.Bottom - 160),
+            ShowActivated = false,
+            ShowInTaskbar = false,
+            ResizeMode = ResizeMode.NoResize,
+            Content = panel
+        };
+        smokeWin.Show();
+        await Task.Delay(250);
+        int targetHwnd = new WindowInteropHelper(smokeWin).Handle.ToInt32();
+        try
+        {
+            await using var acp = new AcpSessionClient(workspaceDir: Path.Combine(tempDir, "acp"), memory: memory);
+            var toolCalls = new List<string>();
+            acp.ToolCallReceived += t => toolCalls.Add(t);
+            acp.PermissionRequested += req =>
+            {
+                bool isPilot = IsPilotMcpTool(req.Title);
+                var opt = req.Options.FirstOrDefault(o =>
+                    o.OptionId.Contains(isPilot ? "allow" : "deny", StringComparison.OrdinalIgnoreCase)).OptionId
+                    ?? "deny";
+                req.Decision.TrySetResult(opt);
+            };
+
+            await acp.StartAsync(ResolveBridgeExePath(), bridge.Port, bridge.AuthToken);
+            var reply = new StringBuilder();
+            acp.TextChunkReceived += c => reply.Append(c);
+
+            var (stopReason, usage) = await acp.SendPromptAsync(
+                "Find the window titled 'DesktopPilot Smoke Target' using `windows`, inspect it with `look(show=\"elements\")`, " +
+                "type `PILOT_BRIDGE_OK` into its 'Smoke Text Editor' field in background mode (`then=\"none\"`), " +
+                "and verify via `look(show=\"elements\")` read-back. Reply with `hwnd=<id> verified=<text>`.");
+
+            var auditFiles = Directory.GetFiles(Path.Combine(tempDir, "logs"), "audit-*.jsonl");
+            var auditText = auditFiles.Length > 0 ? File.ReadAllText(auditFiles[0]) : "";
+            bool hasRealMcpCalls = auditText.Contains("\"mcp_tool_call\"", StringComparison.Ordinal) &&
+                                   auditText.Contains("\"act\"", StringComparison.Ordinal);
+
+            var replyText = reply.ToString().Trim();
+            bool replyVerified = System.Text.RegularExpressions.Regex.IsMatch(replyText, @"verified=PILOT_BRIDGE_OK\b");
+            bool controlTextOk = editor.Text.Contains("PILOT_BRIDGE_OK", StringComparison.Ordinal);
+            bool directReadBackOk = false;
+            if (targetHwnd != 0)
+            {
+                try
+                {
+                    var lookResp = await nexus.ForwardRequestAsync(
+                        "tools/call",
+                        new System.Text.Json.Nodes.JsonObject
+                        {
+                            ["name"] = "look",
+                            ["arguments"] = new System.Text.Json.Nodes.JsonObject
+                            {
+                                ["window"] = targetHwnd,
+                                ["show"] = "elements",
+                                ["max_elements"] = 40
+                            }
+                        },
+                        9999);
+                    directReadBackOk = lookResp.ToJsonString().Contains("PILOT_BRIDGE_OK", StringComparison.Ordinal);
+                }
+                catch { }
+            }
+
+            bool verified = replyVerified && directReadBackOk && controlTextOk;
+            Console.WriteLine($"SMOKE_RESULT: stop={stopReason} wda={wdaOk} toolsListed={toolsListed} hasMcpAudit={hasRealMcpCalls} replyVerified={replyVerified} directReadBack={directReadBackOk} controlTextOk={controlTextOk} verified={verified} tokens={usage?.TotalTokens ?? 0}");
+            Console.WriteLine($"SMOKE_REPLY: {replyText}");
+            if (!verified && !string.IsNullOrWhiteSpace(auditText))
+            {
+                Console.WriteLine("SMOKE_AUDIT_LOG:");
+                Console.WriteLine(auditText);
+            }
+            return stopReason == "end_turn" && wdaOk && hasRealMcpCalls && verified;
+        }
+        finally
+        {
+            try { smokeWin.Close(); } catch { }
+            try { Directory.Delete(tempDir, true); } catch { }
+        }
+    }
+}

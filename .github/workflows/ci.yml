@@ -1,0 +1,39 @@
+name: CI
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+
+jobs:
+  build-and-test:
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Verify no tracked binaries or local secrets
+        shell: pwsh
+        run: |
+          $forbidden = git ls-files | Where-Object { $_ -match '\.(exe|bin|jsonl|env)$' }
+          if ($forbidden) {
+            Write-Error "Forbidden tracked files detected:`n$($forbidden -join "`n")"
+            exit 1
+          }
+          Write-Host "Repository hygiene check passed."
+
+      - name: Setup .NET 9
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '9.0.x'
+
+      - name: Restore dependencies
+        run: dotnet restore DesktopPilot.sln --nologo
+
+      - name: Build (Release, zero warnings)
+        run: dotnet build DesktopPilot.sln -c Release --no-restore --nologo /warnaserror
+
+      - name: Run xUnit tests
+        run: dotnet test DesktopPilot.sln -c Release --no-build --nologo --verbosity normal

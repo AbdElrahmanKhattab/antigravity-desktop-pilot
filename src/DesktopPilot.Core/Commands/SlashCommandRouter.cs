@@ -1,0 +1,54 @@
+namespace DesktopPilot.Core.Commands;
+
+public enum SlashCommandKind
+{
+    None,
+    Help,
+    NewSession,
+    ToggleSensitive,
+    OpenQuota,
+    OpenMemory,
+    ToggleVisual,
+    ToggleFocus,
+    ClearOutput
+}
+
+public static class SlashCommandRouter
+{
+    public const string HelpText =
+        "Local Slash Commands (0 tokens, instant):\n" +
+        "  /new        — Start a fresh ACP session\n" +
+        "  /sensitive  — Start or end Sensitive Session (privacy mode)\n" +
+        "  /quota      — Toggle live Gemini Quota & Model Analytics\n" +
+        "  /memory     — Open App Memory Viewer\n" +
+        "  /visual     — Toggle Guarded Visual Fallback (ON/OFF)\n" +
+        "  /focus      — Toggle Bring Launched Apps to Front (ON/OFF)\n" +
+        "  /clear      — Clear output and step chips\n" +
+        "  /help       — Show this help\n\n" +
+        "Global Hotkeys:\n" +
+        "  Ctrl+Shift+Space — Toggle Pill\n" +
+        "  Alt+Shift+Space  — Push-to-Talk Voice\n" +
+        "  Ctrl+Alt+F12     — Emergency Stop\n" +
+        "  Up / Down Arrow  — Prompt history (disabled in Sensitive Session)";
+
+    public static SlashCommandKind TryParse(string? input)
+    {
+        if (string.IsNullOrWhiteSpace(input)) return SlashCommandKind.None;
+        var trimmed = input.Trim();
+        if (!trimmed.StartsWith('/')) return SlashCommandKind.None;
+
+        var token = trimmed.Split(' ', StringSplitOptions.RemoveEmptyEntries)[0].ToLowerInvariant();
+        return token switch
+        {
+            "/help" or "/?" => SlashCommandKind.Help,
+            "/new" or "/reset" => SlashCommandKind.NewSession,
+            "/sensitive" or "/privacy" => SlashCommandKind.ToggleSensitive,
+            "/quota" or "/usage" => SlashCommandKind.OpenQuota,
+            "/memory" or "/mem" => SlashCommandKind.OpenMemory,
+            "/visual" => SlashCommandKind.ToggleVisual,
+            "/focus" => SlashCommandKind.ToggleFocus,
+            "/clear" or "/cls" => SlashCommandKind.ClearOutput,
+            _ => SlashCommandKind.None
+        };
+    }
+}
