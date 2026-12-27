@@ -1,125 +1,262 @@
 # Antigravity Desktop Pilot
 
-A fast, lightweight, Windows-native desktop automation companion powered by your existing **Google Antigravity (`agy acp`)** session, **NexusWindows v3.20.14** (UIA-first background desktop control), and local **Whisper.net (Vulkan/CPU)** Push-to-Talk voice — with **zero external API keys**, **protocol-level safety gates**, and a **scoped Sensitive Session privacy mode**.
+A fast, lightweight, Windows-native desktop companion powered by your existing **Google Antigravity (`agy acp`)** login, **NexusWindows v3.20.14** (UIA-first background desktop control), and local **Whisper.net (Vulkan/CPU)** Push-to-Talk voice — with **zero external API keys**, **Skydive-style on-screen typing & free ghost cursor**, **per-session Auto-Allow**, and a **scoped Sensitive Session privacy mode**.
+
+> **Platform:** Windows 10 (19041+) / Windows 11 x64 · **Runtime:** .NET 9 WPF · **License:** [MIT](LICENSE)
 
 ---
 
-## Highlights
+## Table of Contents
 
-- **Zero External API Keys:** Runs through the official isolated `agy.exe acp --process-per-session --include-default-customizations=false` interface using your signed-in Antigravity account. Never extracts OAuth tokens or runs a raw-model proxy.
-- **UIA-First, Focus-Safe Execution:** Inspects and acts on Windows apps in the background via UI Automation (`windows`, `look`, `act`) with fast local key bursts (`key_burst`, `repeat_until`) so your cursor, keyboard, and active window stay undisturbed whenever possible.
-- **Skydive Floating Orb & BiDi Arabic/English Pill:** Minimal `54x54` floating orb with animated thinking dots, expandable command modal, step chips, live thought preview, prompt history (`Up`/`Down`), one-click copy (`📋`), and instant `0`-token local slash commands.
-- **Native Click-Through Intent Overlay:** Transparent, no-activate, capture-excluded (`WDA_EXCLUDEFROMCAPTURE`) Win32/WPF overlay displaying ghost cursor, target highlight, and live action badge.
-- **Skydive On-Screen Writing & Free Ghost Mouse (`screen_write`, `screen_clear`, `pilot_cursor`):** The Pilot can type directly on your screen with live typewriter animation, custom font colors, background colors, font sizes, pill/card layouts, and Arabic/English RTL — and visibly glide, point, or circle with its independent glowing ghost cursor anywhere on screen without touching your real mouse.
-- **Per-Session Auto-Allow (`⚡` / `/auto`):** Optionally skip interactive permission prompts for the active session (one click in the Pill, Tray, `/auto`, or `Session` on any approval banner). Never persisted across restarts, automatically blocked in Sensitive Session, preserves all hard security blocks (password managers, shells, blocked tools), and resets instantly on `+ New` or `Ctrl+Alt+F12` Emergency Stop.
-- **Protocol-Level Safety Firewall:** Enforces a strict 12-tool MCP allowlist, SHA-256 pins `NexusWindows.exe`, blocks shells/interpreters and dangerous URIs, hard-blocks password managers/UAC/banking windows, enforces English + Arabic irreversible-action confirmations, and exposes a hardware-fast `Ctrl+Alt+F12` Emergency Stop.
-- **Sensitive Session (Scoped Privacy Mode):** Lock the assistant to a single user-selected window/rectangle with protocol-level filtering, RAM-only Arabic/English regex redaction (`[PHONE_1]`, `[EMAIL_1]`, custom terms), zero disk audit content, and automatic `agy` conversation deletion on exit.
-- **Local Bilingual Push-to-Talk Voice:** Captures 16 kHz PCM into RAM only (`winmm.dll`) and transcribes locally via `Whisper.net` (Vulkan GPU or CPU) supporting Egyptian Arabic + English code-switching.
-- **Live Gemini Quota, Model Analytics & Per-App Memory:** Track 5-hour / weekly Gemini usage deltas per task, compare model speed vs. quota efficiency, and persist verified workflows locally per app.
+- [Why Antigravity Desktop Pilot?](#why-antigravity-desktop-pilot)
+- [Features at a Glance](#features-at-a-glance)
+- [Prerequisites](#prerequisites)
+- [Download & Setup Guide](#download--setup-guide)
+- [How to Use](#how-to-use)
+  - [Everyday & Skydive Prompt Examples](#everyday--skydive-prompt-examples)
+  - [Global Hotkeys & Pill Controls](#global-hotkeys--pill-controls)
+  - [Instant Local Slash Commands](#instant-local-slash-commands)
+  - [Model Selector Guide](#model-selector-guide)
+  - [Session Auto-Allow Mode](#session-auto-allow-mode)
+  - [Sensitive Session (Privacy Mode)](#sensitive-session-privacy-mode)
+- [Architecture & Deep-Dive Documentation](#architecture--deep-dive-documentation)
+- [CLI Diagnostics & Verification](#cli-diagnostics--verification)
+- [Troubleshooting & FAQ](#troubleshooting--faq)
+- [Security, Privacy & Clean Uninstall](#security-privacy--clean-uninstall)
+- [Contributing](#contributing)
+
+---
+
+## Why Antigravity Desktop Pilot?
+
+Most desktop AI agents either require a paid external LLM API key, constantly take over your real mouse and keyboard, or burn huge token budgets sending full-screen screenshots on every step.
+
+**Antigravity Desktop Pilot** solves this cleanly on Windows:
+- **Uses your existing Google Antigravity account** via the official isolated `agy.exe acp --process-per-session` interface — no API keys, no OAuth scraping, and no pollution of your IDE coding chats.
+- **UIA-first background execution** reads Windows UI Automation trees instead of spamming screenshots, leaving your mouse and active window free whenever possible.
+- **Protocol-level safety** enforces tool allowlists, SHA-256 binary pinning, password-manager/banking blocks, English + Arabic confirmation gates, and a hardware-fast `Ctrl+Alt+F12` Emergency Stop in C# — never relying on prompt instructions alone.
+
+---
+
+## Features at a Glance
+
+- **Skydive Floating Orb & BiDi Arabic/English Pill:** Minimal `54x54` floating orb with animated 3-dot thinking wave, expandable modal card, live thought preview, step chips, `Up`/`Down` prompt history, and one-click Copy (`📋`).
+- **Skydive On-Screen Live Typing (`screen_write` / `screen_clear`):** The Pilot can type directly on your screen with live character-by-character typewriter animation, custom font color (`red`, `cyan`, `gold`, `#RRGGBB`, etc.), custom background (`black`, `navy`, `transparent`, etc.), custom font size (`14–96` or `small`/`large`/`giant`), capsule `pill` or multi-line explanation `card` layouts, and automatic Arabic RTL support.
+- **Free-Moving Glowing Ghost Cursor (`pilot_cursor`):** Watch the Pilot's independent glowing pointer smoothly glide, point, circle, or pulse anywhere on screen (by coordinates or UI element reference) — even while explaining steps without clicking — without ever touching your real mouse.
+- **Per-Session Auto-Allow (`⚡` / `/auto`):** Skip confirmation prompts for an entire session when running trusted tasks. Never persisted across restarts, automatically blocked in Sensitive Session, preserves all hard security blocks, and resets instantly on `+ New` or `Ctrl+Alt+F12`.
+- **Sensitive Session (`🔒` / `/sensitive`):** Lock the Pilot to a single user-picked window or rectangle with protocol-level filtering, RAM-only Arabic/English PII redaction (`[PHONE_1]`, `[EMAIL_1]`, custom terms), zero disk audit content, and automatic `agy` conversation cleanup on exit.
+- **Fast Local Key Bursts (`key_burst` / `repeat_until`):** Rapid navigation/game/scroll sequences run locally (~65 ms/key) with narrow UIA verification instead of slow per-move LLM pauses.
+- **Local Bilingual Voice Push-to-Talk:** Hold/toggle `Alt+Shift+Space` (or click `🎙`) to record 16 kHz PCM into RAM only and transcribe locally on Vulkan GPU or CPU with Egyptian Arabic + English code-switching (`Whisper.net`).
+- **Live Gemini Quota & Model Analytics (`📊` / `/quota`):** Measures 5-hour and weekly Gemini quota deltas per task and builds a speed-vs-quota comparison table across models.
+- **Per-App Learning Memory (`🧠` / `/memory`):** Remembers version-tracked workflows per application under `%LOCALAPPDATA%\AntigravityDesktopPilot\app-memory\` and marks workflows stale automatically when an app updates.
 
 ---
 
 ## Prerequisites
 
-- **OS:** Windows 10 (19041+) or Windows 11 x64
-- **SDK:** [.NET 9 SDK](https://dotnet.microsoft.com/download/dotnet/9.0)
-- **Brain:** [Google Antigravity CLI](https://antigravity.google) (`agy.exe`) installed and signed in (`%USERPROFILE%\.gemini\bin\agy.exe`, on `PATH`, or via `AGY_PATH`)
-- **Voice (Optional):** Microphone + Vulkan-capable GPU or CPU (downloads ~181 MB `ggml-small-q5_1.bin` locally)
-
----
-
-## Quick Start
-
-1. **Clone the repository:**
-   ```powershell
-   git clone <your-repo-url>
-   cd antigravity-desktop-pilot
-   ```
-
-2. **Fetch pinned runtime binaries (SHA-256 verified), build, and run unit tests:**
-   ```powershell
-   # Full setup (includes local Whisper voice model)
-   .\scripts\setup.ps1
-
-   # Or skip the ~181 MB voice model download
-   .\scripts\setup.ps1 -SkipVoice
-   ```
-
-3. **Run environment diagnostics:**
-   ```powershell
-   .\src\DesktopPilot.App\bin\Release\net9.0-windows10.0.19041.0\DesktopPilot.App.exe --doctor | Out-Host
-   ```
-
-4. **Run the isolated end-to-end smoke test (self-contained, auto-closing target window):**
-   ```powershell
-   .\src\DesktopPilot.App\bin\Release\net9.0-windows10.0.19041.0\DesktopPilot.App.exe --smoke-test | Out-Host
-   ```
-
-5. **Launch Desktop Pilot:**
-   ```powershell
-   .\src\DesktopPilot.App\bin\Release\net9.0-windows10.0.19041.0\DesktopPilot.App.exe
-   ```
-
----
-
-## Controls, Hotkeys & Slash Commands
-
-### Global Hotkeys
-| Shortcut | Action |
+| Requirement | Details |
 | :--- | :--- |
-| `Ctrl+Shift+Space` | Toggle floating Pill modal (with automatic conflict fallback chain) |
-| `Alt+Shift+Space` | Push-to-Talk local voice toggle (press to listen, press again to send) |
-| `Ctrl+Alt+F12` | **Emergency Stop** — halts bridge, revokes leases, cancels ACP, ends Sensitive Session |
-| `Up` / `Down` | Cycle prompt history inside the input box (disabled during Sensitive Session) |
-| `Enter` / `Escape` | Approve / Deny standard confirmation banner |
+| **Operating System** | Windows 10 (build 19041+) or Windows 11 (x64) |
+| **.NET 9 SDK** | Download from [dotnet.microsoft.com/download/dotnet/9.0](https://dotnet.microsoft.com/download/dotnet/9.0) |
+| **Google Antigravity CLI (`agy.exe`)** | Installed and signed in at `%USERPROFILE%\.gemini\bin\agy.exe`, on `PATH`, or pointed to via `AGY_PATH` |
+| **Voice (Optional)** | Microphone + Vulkan-capable GPU (or CPU fallback). Downloads ~181 MB `ggml-small-q5_1.bin` locally unless `-SkipVoice` is used |
+
+---
+
+## Download & Setup Guide
+
+### Step 1 — Download the Repository
+
+**Option A — Clone with Git (recommended for updates & PRs):**
+```powershell
+git clone https://github.com/<owner>/antigravity-desktop-pilot.git
+cd antigravity-desktop-pilot
+```
+
+**Option B — Download ZIP (no Git required):**
+1. Click **Code → Download ZIP** on GitHub and extract it to a permanent folder (for example `D:\Work\antigravity-desktop-pilot`).
+2. Open PowerShell in that folder.
+
+### Step 2 — Run the Automated Bootstrap Script
+
+Large third-party runtime binaries (`NexusWindows.exe v3.20.14` and the optional `Whisper` model) are intentionally excluded from Git and fetched locally with strict SHA-256 verification (see [vendor/README.md](vendor/README.md)):
+
+```powershell
+# Full setup: downloads & SHA-256-verifies NexusWindows + Whisper voice model, builds Release, runs all 83 tests
+.\scripts\setup.ps1
+
+# Or skip the ~181 MB local Whisper voice model download
+.\scripts\setup.ps1 -SkipVoice
+```
+
+> If Windows PowerShell blocks local scripts, run once for the current window:
+> `powershell -ExecutionPolicy Bypass -File .\scripts\setup.ps1`
+
+### Step 3 — Verify Your Environment (`--doctor`)
+
+```powershell
+.\src\DesktopPilot.App\bin\Release\net9.0-windows10.0.19041.0\DesktopPilot.App.exe --doctor | Out-Host
+```
+
+Expected healthy output:
+```text
+DOCTOR_DOTNET: 9.0.x
+DOCTOR_AGY: exists=True signedIn=True path=...
+DOCTOR_NEXUS: verifiedSha256=True path=...
+DOCTOR_VOICE: modelExists=True micDevices=1 path=...
+DOCTOR_STATUS: READY
+```
+
+### Step 4 — Run the Isolated End-to-End Smoke Test (`--smoke-test`)
+
+Proves the full live stack (`agy.exe acp` → `DesktopPilot.Bridge.exe` → `McpBridgeServer` → `NexusWindows.exe` → `OverlayWindow`) against a tiny auto-closing window without touching your apps:
+
+```powershell
+.\src\DesktopPilot.App\bin\Release\net9.0-windows10.0.19041.0\DesktopPilot.App.exe --smoke-test | Out-Host
+```
+
+### Step 5 — Launch Antigravity Desktop Pilot
+
+```powershell
+.\src\DesktopPilot.App\bin\Release\net9.0-windows10.0.19041.0\DesktopPilot.App.exe
+```
+
+A sleek glowing circle appears near the top-right corner of your screen (drag it anywhere — its position is remembered) alongside a tray icon in your Windows notification area.
+
+---
+
+## How to Use
+
+### Everyday & Skydive Prompt Examples
+
+Click the floating orb (or press `Ctrl+Shift+Space`) and type — or press `Alt+Shift+Space` to speak in English or Egyptian Arabic:
+
+- **Skydive On-Screen Typing:**
+  - *"Write 'Do you enjoy watching the video?' on my screen in large red text on a black background."*
+  - *"Make the text smaller, cyan on navy, and move it to the bottom of the screen."*
+  - *"Clear the text on my screen."*
+- **Free Ghost Cursor & Visual Walkthroughs:**
+  - *"Move your mouse to the top-right corner, circle it, and explain step by step on my screen what your script is doing."*
+  - *"Point at the Search button in this window and tell me what it does on screen."*
+- **Background Desktop Automation (English or Arabic):**
+  - *"Open Brave and search for weather today."*
+  - *"افتح نوتباد واكتب ملخص الاجتماع"*
+  - *"Open Windows Settings and turn on Dark Mode."*
+
+### Global Hotkeys & Pill Controls
+
+| Control / Shortcut | Action |
+| :--- | :--- |
+| **`Ctrl+Shift+Space`** *(or click orb)* | Toggle Pill modal open / collapsed (auto-fallbacks if another app owns the hotkey) |
+| **`Alt+Shift+Space`** *(or `🎙` button)* | Toggle Push-to-Talk voice recording (press to start listening, press again to transcribe & send) |
+| **`Ctrl+Alt+F12`** *(or `■ Stop`)* | **Emergency Stop** — halts bridge, cancels ACP, revokes Auto-Allow/leases, ends Sensitive Session, clears all overlays |
+| **`Up` / `Down`** inside prompt box | Cycle previous prompts (automatically disabled in Sensitive Session) |
+| **`Enter` / `Escape`** on approval bar | Approve (`Allow`) or reject (`Deny`) standard confirmation prompt |
+| **`⚡`** button | Toggle **Session Auto-Allow** (skip prompts for this session only) |
+| **`🔒`** button | Start or end **Sensitive Session** (scoped privacy mode) |
+| **`📊`** button | Open live **Gemini Quota & Model Analytics** drawer |
+| **`🧠`** button | Open **Per-App Memory Viewer** |
+| **`👁`** button | Toggle **Guarded Visual Fallback** (strict UIA-only vs. UIA + bounded screenshots) |
+| **`+ New`** button | Start a fresh ACP session (resets context, Auto-Allow, and overlays) |
+| **`📋`** button | Copy latest non-sensitive reply to clipboard |
 
 ### Instant Local Slash Commands (`0` tokens, `0` ms)
+
 | Command | Alias | Action |
 | :--- | :--- | :--- |
-| `/help` | `/?` | Show slash commands and active hotkeys |
-| `/new` | `/reset` | Start a fresh ACP session (safely ends Sensitive Session & resets Auto-Allow) |
-| `/auto` | `/autoallow` | Toggle Session Auto-Allow (skip prompts for this session; E-Stop resets) |
-| `/sensitive` | `/privacy` | Start or end Sensitive Session (scoped privacy mode) |
-| `/quota` | `/usage` | Toggle live Gemini Quota & Model Analytics panel |
+| `/help` | `/?` | Display slash commands and active hotkeys |
+| `/new` | `/reset` | Start a fresh ACP session (ends Sensitive Session & resets Auto-Allow) |
+| `/auto` | `/autoallow`, `/allow-session` | Toggle **Session Auto-Allow** ON/OFF |
+| `/sensitive` | `/privacy` | Start or end **Sensitive Session** |
+| `/quota` | `/usage` | Toggle live Gemini 5h/weekly quota & model comparison drawer |
 | `/memory` | `/mem` | Open Per-App Memory Viewer |
 | `/visual` | — | Toggle Guarded Visual Fallback (`ON` / `OFF`) |
 | `/focus` | — | Toggle Bring Launched Apps to Front (`ON` / `OFF`) |
 | `/clear` | `/cls` | Clear Pill output, step chips, on-screen text, and ghost cursor |
 
+### Model Selector Guide
+
+Switch models anytime from the dropdown in the Pill header:
+- **`Hydrogen Med`** *(default)* / **`Hydrogen Low`**: Best everyday balance of speed, low quota usage, and reliable UIA control.
+- **`Helium Low` / `Helium Med` / `Helium High`**: Strong mid-tier reasoning for multi-step workflows.
+- **`Neon Medium` / `Neon High`** / **`Orchestrator`**: Maximum reasoning depth for complex multi-app tasks or tricky visual/canvas layouts.
+
+Use `📊` (`/quota`) after a few tasks to compare actual average speed and Gemini 5-hour/weekly quota usage per model on your own workflows.
+
+### Session Auto-Allow Mode
+
+Need the Pilot to work through a multi-step task without asking permission on every prompt?
+1. Click **`⚡`** in the Pill header, type **`/auto`**, toggle it in the tray menu, or click **`Session`** right on the first approval banner.
+2. An amber **`⚡ Auto-Allow Active (This Session)`** banner stays visible while enabled.
+3. **Safety guardrails that stay active:** Auto-Allow is never saved to disk, automatically turns OFF on `/new`, `Ctrl+Alt+F12`, Sensitive Session, or Exit, and **never** overrides hard blocks (shells/interpreters, password managers, UAC, banking windows, or blocked Nexus tools).
+
+### Sensitive Session (Privacy Mode)
+
+Use **`🔒`** (or `/sensitive`) when working inside personal apps (WhatsApp, email, chat panels):
+1. Pick the single target window.
+2. Hover-pick a UI panel or draw the exact allowed screen rectangle.
+3. Choose redaction presets (Egyptian & international phone numbers including Arabic-Indic digits, emails, URLs, cards, titles, sidebars, custom RAM-only terms).
+
+> **Honest Cloud-Data Notice:** Text remaining inside your approved region after local redaction is still sent to the cloud model via `agy`. Sensitive Session isolates surrounding apps/chats/PII and cleans up local logs & the `agy` conversation on exit; it is not a defense against a compromised OS or malicious local process.
+
 ---
 
-## Sensitive Session & Honest Privacy Limits
+## Architecture & Deep-Dive Documentation
 
-Sensitive Session (`🔒` or `/sensitive`) restricts the assistant at the **protocol layer** (`McpBridgeServer`) to a single user-picked window or screen rectangle:
-- Blocks `launch`, `memory_save`, `key_burst`, `repeat_until`, images (by default), escape hotkeys (`Alt+Tab`, `Ctrl+L`, `Ctrl+T/W/N`, `Win+*`, `F6`), and non-pilot ACP tools.
-- Redacts Egyptian/international phone numbers (including Arabic-Indic digits), emails, URLs, card numbers, and custom RAM-only terms into deterministic placeholders (`[PHONE_1]`, `[TERM_1]`).
-- Keeps detailed traces in a RAM ring buffer wiped on exit and cleans up the isolated `agy` conversation via `agy conversations clean`.
+For the full system diagram, process isolation model, complete file map, 12-tool MCP specification, and security invariants, read the full architecture guide:
 
-> **Important Notice:** Text remaining inside your approved region (after local redaction) is still transmitted to the cloud model through `agy`. Sensitive Session reduces accidental leakage of surrounding apps/chats/PII, and is not a defense against a compromised OS or malicious local process.
-
----
-
-## CLI Flags & Environment Variables
-
-- `--doctor`: Verifies `.NET`, `agy.exe` sign-in, pinned `NexusWindows.exe` SHA-256, Whisper model, and microphones.
-- `--smoke-test`: Executes an isolated UIA-only read-back smoke test against an auto-closing, focus-safe target window (`ORPHANS=0`).
-- `--voice-bench [audioDir]`: Benchmarks local Whisper transcription across `cmd1.wav`..`cmd5.wav` (or set `PILOT_VOICE_BENCH_DIR`).
-- `AGY_PATH`: Optional explicit path to `agy.exe` if not at `%USERPROFILE%\.gemini\bin\agy.exe` or on `PATH`.
+- **[Complete Architecture & Developer Guide (`docs/ARCHITECTURE_AND_GUIDE.md`)](docs/ARCHITECTURE_AND_GUIDE.md)**
+  - [Architecture & Process Topology (Mermaid Diagram)](docs/ARCHITECTURE_AND_GUIDE.md#2-architecture--process-topology)
+  - [Solution & File Reference](docs/ARCHITECTURE_AND_GUIDE.md#3-solution--file-reference)
+  - [Planning & Execution Harness (12 MCP Tools)](docs/ARCHITECTURE_AND_GUIDE.md#4-planning--execution-harness-12-mcp-tools)
+  - [Skydive On-Screen Writing & Free Ghost Cursor](docs/ARCHITECTURE_AND_GUIDE.md#5-skydive-on-screen-writing--free-ghost-cursor)
+  - [Per-Session Auto-Allow Mode](docs/ARCHITECTURE_AND_GUIDE.md#6-per-session-auto-allow-mode)
+  - [Sensitive Session (Scoped Privacy Mode)](docs/ARCHITECTURE_AND_GUIDE.md#7-sensitive-session-scoped-privacy-mode)
+  - [Per-App Memory, Local Voice & Quota Analytics](docs/ARCHITECTURE_AND_GUIDE.md#8-per-app-learning-memory-local-voice--quota-analytics)
+- **[Pinned Runtime Binaries & SHA-256 Checksums (`vendor/README.md`)](vendor/README.md)**
+- **[Contribution & Pull Request Guide (`CONTRIBUTING.md`)](CONTRIBUTING.md)**
+- **[MIT License (`LICENSE`)](LICENSE)**
 
 ---
 
-## Architecture & Clean Rollback
+## CLI Diagnostics & Verification
 
-See [docs/ARCHITECTURE_AND_GUIDE.md](docs/ARCHITECTURE_AND_GUIDE.md) for the full architecture diagram, process topology, tool firewall details, and harness specification.
+| Command | Purpose |
+| :--- | :--- |
+| `dotnet build DesktopPilot.sln -c Release /warnaserror` | Compile all 4 projects (`0` warnings enforced) |
+| `dotnet test DesktopPilot.sln -c Release --no-build` | Run the full 83-test xUnit suite |
+| `DesktopPilot.App.exe --doctor \| Out-Host` | Check `.NET`, `agy.exe` sign-in, `NexusWindows.exe` SHA-256, Whisper model, and microphones |
+| `DesktopPilot.App.exe --smoke-test \| Out-Host` | Run isolated end-to-end UIA + overlay smoke test (`ORPHANS=0`) |
+| `DesktopPilot.App.exe --voice-bench "<audioDir>" \| Out-Host` | Benchmark local Whisper transcription on `cmd1.wav`..`cmd5.wav` (or set `PILOT_VOICE_BENCH_DIR`) |
 
-**Zero System Pollution:** Desktop Pilot never modifies `~/.gemini/config/mcp_config.json`, `PATH`, Windows Registry startup entries, scheduled tasks, or browser extensions. To uninstall completely, close the app and delete this repository folder plus `%LOCALAPPDATA%\AntigravityDesktopPilot\`.
+---
+
+## Troubleshooting & FAQ
+
+- **`agy.exe` not found in `--doctor`:** Sign in to Google Antigravity CLI, or set `AGY_PATH` to your `agy.exe` path:
+  ```powershell
+  $env:AGY_PATH = "C:\path\to\agy.exe"
+  ```
+- **Windows SmartScreen warning on first run:** Because open-source local builds and `NexusWindows.exe` are unsigned, Windows may prompt on first launch. Inspect the source and verified SHA-256 checksums in [vendor/README.md](vendor/README.md) before proceeding.
+- **No microphone or skipping voice:** Run `.\scripts\setup.ps1 -SkipVoice` — all text, slash-command, overlay, cursor, and automation features work identically without the Whisper model.
+- **Global hotkey already used by another app:** `HotkeyManager` automatically falls back through an alternate chord chain and prints the active hotkeys in the Pill footer.
+
+---
+
+## Security, Privacy & Clean Uninstall
+
+- **Zero Global System Mutation:** Desktop Pilot never edits `~/.gemini/config/mcp_config.json`, system `PATH`, Windows Registry startup entries, scheduled tasks, or browser extensions.
+- **Local Runtime Data Only:** Logs, preferences, analytics, and per-app memory live solely under `%LOCALAPPDATA%\AntigravityDesktopPilot\`.
+- **1-Step Uninstall:** Close the app and delete this repository folder plus `%LOCALAPPDATA%\AntigravityDesktopPilot\`.
 
 ---
 
 ## Contributing
 
-Contributions, bug reports, and PRs are welcome! Please read [CONTRIBUTING.md](CONTRIBUTING.md) before opening a pull request.
+Forks, bug reports, and pull requests are welcome! Every PR is automatically verified on `windows-latest` via GitHub Actions (`.github/workflows/ci.yml`: binary hygiene check + `dotnet build /warnaserror` + `dotnet test`).
+
+See **[CONTRIBUTING.md](CONTRIBUTING.md)** for the fork/branch workflow and safety invariants.
 
 ## License
 
-Released under the [MIT License](LICENSE).
+Released under the **[MIT License](LICENSE)**.
