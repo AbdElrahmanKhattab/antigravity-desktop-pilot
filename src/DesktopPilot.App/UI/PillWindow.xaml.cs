@@ -34,6 +34,7 @@ public partial class PillWindow : Window
     public event Func<Task>? QuotaRefreshRequested;
     public event Action? SensitiveSessionRequested;
     public event Func<Task>? EndSensitiveSessionRequested;
+    public event Action? AutoAllowToggleRequested;
     public event Action<double, double>? PositionChanged;
 
     public PillWindow()
@@ -314,6 +315,7 @@ public partial class PillWindow : Window
             _pendingApproval = tcs;
             ApprovalText.Text = reason;
             AllowTaskBtn.Visibility = allowTaskOption ? Visibility.Visible : Visibility.Collapsed;
+            AllowSessionBtn.Visibility = _isSensitiveActive ? Visibility.Collapsed : Visibility.Visible;
             ApprovalBar.Visibility = Visibility.Visible;
             SetState("Approval Needed", "#F59E0B", readyForInput: false, isThinkingOrActing: false);
             ShowModal(focusInput: false);
@@ -331,6 +333,7 @@ public partial class PillWindow : Window
             _pendingApproval = tcs;
             ApprovalText.Text = reason;
             AllowTaskBtn.Visibility = Visibility.Collapsed;
+            AllowSessionBtn.Visibility = Visibility.Collapsed;
             ApprovalBar.Visibility = Visibility.Visible;
             SetState("Scope Gate", "#A855F7", readyForInput: false, isThinkingOrActing: false);
             ShowModal(focusInput: false);
@@ -359,8 +362,22 @@ public partial class PillWindow : Window
             _isSensitiveActive = active;
             SensitiveBanner.Visibility = active ? Visibility.Visible : Visibility.Collapsed;
             CopyBtn.Visibility = active ? Visibility.Collapsed : Visibility.Visible;
+            AutoAllowBtn.IsEnabled = !active;
+            if (active) SetAutoAllowState(false);
             SensitiveBtn.Background = new SolidColorBrush((System.Windows.Media.Color)System.Windows.Media.ColorConverter.ConvertFromString(active ? "#7E22CE" : "#1E293B"));
             SensitiveBtn.ToolTip = active ? "Sensitive Session Active (click End in banner to exit)" : "Start Sensitive Session (Scoped Privacy Mode)";
+        });
+    }
+
+    public void SetAutoAllowState(bool enabled)
+    {
+        Dispatcher.Invoke(() =>
+        {
+            AutoAllowBanner.Visibility = enabled ? Visibility.Visible : Visibility.Collapsed;
+            AutoAllowBtn.Background = new SolidColorBrush((System.Windows.Media.Color)System.Windows.Media.ColorConverter.ConvertFromString(enabled ? "#D97706" : "#1E293B"));
+            AutoAllowBtn.ToolTip = enabled
+                ? "Session Auto-Allow: ON (skipping permission prompts until Reset, E-Stop, or Exit)"
+                : "Session Auto-Allow: OFF (click to skip permission prompts for this session)";
         });
     }
 
@@ -436,6 +453,8 @@ public partial class PillWindow : Window
     private void MemoryBtn_Click(object sender, RoutedEventArgs e) => MemoryViewerRequested?.Invoke();
 
     private void SensitiveBtn_Click(object sender, RoutedEventArgs e) => SensitiveSessionRequested?.Invoke();
+
+    private void AutoAllowBtn_Click(object sender, RoutedEventArgs e) => AutoAllowToggleRequested?.Invoke();
 
     private async void EndSensitiveBtn_Click(object sender, RoutedEventArgs e)
     {
@@ -607,6 +626,7 @@ public partial class PillWindow : Window
     {
         ApprovalBar.Visibility = Visibility.Collapsed;
         AllowTaskBtn.Visibility = Visibility.Collapsed;
+        AllowSessionBtn.Visibility = Visibility.Collapsed;
         _pendingApproval?.TrySetResult(ApprovalDecision.AllowOnce);
         _pendingApproval = null;
     }
@@ -615,7 +635,17 @@ public partial class PillWindow : Window
     {
         ApprovalBar.Visibility = Visibility.Collapsed;
         AllowTaskBtn.Visibility = Visibility.Collapsed;
+        AllowSessionBtn.Visibility = Visibility.Collapsed;
         _pendingApproval?.TrySetResult(ApprovalDecision.AllowForTask);
+        _pendingApproval = null;
+    }
+
+    private void AllowSessionBtn_Click(object sender, RoutedEventArgs e)
+    {
+        ApprovalBar.Visibility = Visibility.Collapsed;
+        AllowTaskBtn.Visibility = Visibility.Collapsed;
+        AllowSessionBtn.Visibility = Visibility.Collapsed;
+        _pendingApproval?.TrySetResult(ApprovalDecision.AllowSession);
         _pendingApproval = null;
     }
 
@@ -623,6 +653,7 @@ public partial class PillWindow : Window
     {
         ApprovalBar.Visibility = Visibility.Collapsed;
         AllowTaskBtn.Visibility = Visibility.Collapsed;
+        AllowSessionBtn.Visibility = Visibility.Collapsed;
         _pendingApproval?.TrySetResult(ApprovalDecision.Deny);
         _pendingApproval = null;
     }

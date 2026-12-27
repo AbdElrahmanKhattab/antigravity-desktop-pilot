@@ -11,6 +11,7 @@ public sealed class TrayController : IDisposable
     private readonly WinForms.ToolStripMenuItem _visualItem;
     private readonly WinForms.ToolStripMenuItem _focusItem;
     private readonly WinForms.ToolStripMenuItem _toastsItem;
+    private readonly WinForms.ToolStripMenuItem _autoAllowItem;
 
     public event Action? TogglePillRequested;
     public event Action? EmergencyStopRequested;
@@ -18,6 +19,7 @@ public sealed class TrayController : IDisposable
     public event Action? ToggleVisualFallbackRequested;
     public event Action? ToggleBringToFrontRequested;
     public event Action? ToggleToastsRequested;
+    public event Action? ToggleAutoAllowRequested;
     public event Action? MemoryViewerRequested;
     public event Action? SensitiveSessionRequested;
     public event Action? ExitRequested;
@@ -50,6 +52,10 @@ public sealed class TrayController : IDisposable
         _toastsItem.Click += (_, _) => ToggleToastsRequested?.Invoke();
         menu.Items.Add(_toastsItem);
 
+        _autoAllowItem = new WinForms.ToolStripMenuItem("Auto-Allow This Session (No Prompts)") { CheckOnClick = false };
+        _autoAllowItem.Click += (_, _) => ToggleAutoAllowRequested?.Invoke();
+        menu.Items.Add(_autoAllowItem);
+
         menu.Items.Add(new WinForms.ToolStripSeparator());
         menu.Items.Add("Emergency Stop (Ctrl+Alt+F12)", null, (_, _) => EmergencyStopRequested?.Invoke());
         menu.Items.Add("Open Audit Logs", null, (_, _) =>
@@ -70,11 +76,12 @@ public sealed class TrayController : IDisposable
         _icon.DoubleClick += (_, _) => TogglePillRequested?.Invoke();
     }
 
-    public void SyncToggleStates(bool visualFallback, bool bringLaunchedToFront, bool enableToasts)
+    public void SyncToggleStates(bool visualFallback, bool bringLaunchedToFront, bool enableToasts, bool sessionAutoAllow = false)
     {
         _visualItem.Checked = visualFallback;
         _focusItem.Checked = bringLaunchedToFront;
         _toastsItem.Checked = enableToasts;
+        _autoAllowItem.Checked = sessionAutoAllow;
     }
 
     public void ShowBalloon(string title, string text)

@@ -183,15 +183,17 @@ public partial class App : System.Windows.Application
         _tray.ToggleVisualFallbackRequested += () => ToggleVisualFallback();
         _tray.ToggleBringToFrontRequested += ToggleBringToFront;
         _tray.ToggleToastsRequested += ToggleToasts;
+        _tray.ToggleAutoAllowRequested += ToggleAutoAllow;
         _tray.EmergencyStopRequested += TriggerEmergencyStop;
         _tray.ExitRequested += async () => await ShutdownCleanlyAsync();
-        _tray.SyncToggleStates(_prefs.VisualFallbackEnabled, _prefs.BringLaunchedAppsToFront, _prefs.EnableWindowsToasts);
+        _tray.SyncToggleStates(_prefs.VisualFallbackEnabled, _prefs.BringLaunchedAppsToFront, _prefs.EnableWindowsToasts, false);
 
         _pill.StopRequested += TriggerEmergencyStop;
         _pill.PttToggleRequested += async () => await TogglePttAsync();
         _pill.NewSessionRequested += ResetSessionAsync;
         _pill.SensitiveSessionRequested += async () => await StartSensitiveSessionAsync();
         _pill.EndSensitiveSessionRequested += EndSensitiveSessionAsync;
+        _pill.AutoAllowToggleRequested += ToggleAutoAllow;
         _pill.MemoryViewerRequested += OpenMemoryViewer;
         _pill.QuotaRefreshRequested += RefreshQuotaPanelAsync;
         _pill.VisualFallbackToggled += enabled => ToggleVisualFallback(enabled);
@@ -235,6 +237,14 @@ public partial class App : System.Windows.Application
                 }
             });
             _bridge.OverlayIntentRaised += intent => Dispatcher.BeginInvoke(() => _overlay.ShowIntent(intent));
+            _bridge.ScreenWriteRequested += cmd => _overlay.ShowScreenMessage(cmd);
+            _bridge.ScreenClearRequested += cmd => _overlay.ClearScreenMessage(cmd.IncludeCursor);
+            _bridge.PilotCursorRequested += cmd => _overlay.MovePilotCursor(cmd);
+            _bridge.SessionAutoAllowChanged += enabled =>
+            {
+                _pill.SetAutoAllowState(enabled);
+                _tray?.SyncToggleStates(_prefs.VisualFallbackEnabled, _prefs.BringLaunchedAppsToFront, _prefs.EnableWindowsToasts, enabled);
+            };
             _bridge.McpToolsListed += count =>
             {
                 _mcpToolCount = count;
@@ -266,8 +276,31 @@ public partial class App : System.Windows.Application
             _acp.PermissionRequested += async req =>
             {
                 bool isPilot = IsPilotMcpTool(req.Title);
-                bool allow = isPilot ||
-                    (_sensitiveState?.IsActive != true && await _pill.RequestApprovalAsync($"Non-pilot tool '{req.Title}'. Allow?"));
+                bool allow;
+                if (isPilot)
+                {
+                    allow = true;
+                }
+                else if (_sensitiveState?.IsActive == true)
+                {
+                    allow = false;
+                }
+                else if (_bridge.SessionAutoAllow)
+                {
+                    allow = true;
+                    _audit.Log("acp_permission_auto_allowed", new System.Text.Json.Nodes.JsonObject { ["title"] = req.Title });
+                }
+                else
+                {
+                    var decision = await _pill.RequestApprovalDecisionAsync($"Non-pilot tool '{req.Title}'. Allow?", allowTaskOption: false);
+                    if (decision == ApprovalDecision.AllowSession)
+                    {
+                        _bridge.SetSessionAutoAllow(true);
+                        _audit.Log("acp_permission_auto_allowed", new System.Text.Json.Nodes.JsonObject { ["title"] = req.Title });
+                    }
+                    allow = decision != ApprovalDecision.Deny;
+                }
+
                 var opt = req.Options.FirstOrDefault(o =>
                     o.OptionId.Contains(allow ? "allow" : "deny", StringComparison.OrdinalIgnoreCase)).OptionId
                     ?? req.Options.LastOrDefault().OptionId
@@ -311,6 +344,7 @@ public partial class App : System.Windows.Application
 
         try
         {
+            _bridge.SetSessionAutoAllow(false);
             _acp.IsSensitiveMode = true;
             await _acp.ResetSessionAsync();
             _bridge.ResetTurnState();
@@ -380,7 +414,7 @@ public partial class App : System.Windows.Application
         _bridge.BringLaunchedAppsToFront = !_bridge.BringLaunchedAppsToFront;
         _prefs = _prefs with { BringLaunchedAppsToFront = _bridge.BringLaunchedAppsToFront };
         _prefsStore?.Save(_prefs);
-        _tray?.SyncToggleStates(_prefs.VisualFallbackEnabled, _prefs.BringLaunchedAppsToFront, _prefs.EnableWindowsToasts);
+        _tray?.SyncToggleStates(_prefs.VisualFallbackEnabled, _prefs.BringLaunchedAppsToFront, _prefs.EnableWindowsToasts, _bridge.SessionAutoAllow);
         _pill?.SetFooter($"Launch Focus: {(_bridge.BringLaunchedAppsToFront ? "ON" : "OFF")} | Visual: {(_policy?.AllowGuardedVisualFallback == true ? "ON" : "OFF")}");
     }
 
@@ -388,14 +422,36 @@ public partial class App : System.Windows.Application
     {
         _prefs = _prefs with { EnableWindowsToasts = !_prefs.EnableWindowsToasts };
         _prefsStore?.Save(_prefs);
-        _tray?.SyncToggleStates(_prefs.VisualFallbackEnabled, _prefs.BringLaunchedAppsToFront, _prefs.EnableWindowsToasts);
+        _tray?.SyncToggleStates(_prefs.VisualFallbackEnabled, _prefs.BringLaunchedAppsToFront, _prefs.EnableWindowsToasts, _bridge?.SessionAutoAllow == true);
         _pill?.SetFooter($"Windows Toasts: {(_prefs.EnableWindowsToasts ? "ON" : "OFF")}");
+    }
+
+    private void ToggleAutoAllow()
+    {
+        if (_bridge is null || _pill is null) return;
+        if (_sensitiveState?.IsActive == true)
+        {
+            _pill.SetOutput("Session Auto-Allow cannot be enabled while Sensitive Session is active.");
+            _pill.ShowModal(focusInput: false);
+            return;
+        }
+
+        bool next = !_bridge.SessionAutoAllow;
+        _bridge.SetSessionAutoAllow(next);
+        if (!_turnActive)
+        {
+            _pill.SetState(next ? "Auto-Allow" : "Idle", next ? "#F59E0B" : "#38BDF8", readyForInput: true, isThinkingOrActing: false);
+        }
+        _pill.SetFooter(next
+            ? "⚡ Session Auto-Allow ON — permissions skipped until New Session, E-Stop (Ctrl+Alt+F12), or Exit"
+            : "Session Auto-Allow OFF — normal confirmation gates active");
     }
 
     private static bool IsPilotMcpTool(string title) => title is
         "MCP Tool windows" or "MCP Tool window" or "MCP Tool look" or
         "MCP Tool act" or "MCP Tool launch" or "MCP Tool memory_read" or "MCP Tool memory_save" or
-        "MCP Tool key_burst" or "MCP Tool repeat_until";
+        "MCP Tool key_burst" or "MCP Tool repeat_until" or
+        "MCP Tool screen_write" or "MCP Tool screen_clear" or "MCP Tool pilot_cursor";
 
     private async Task ResetSessionAsync()
     {
@@ -405,6 +461,8 @@ public partial class App : System.Windows.Application
             await EndSensitiveSessionAsync();
             return;
         }
+        _bridge?.SetSessionAutoAllow(false);
+        _overlay?.ClearAllVisuals();
         _pill.SetState("Resetting…", "#F59E0B", readyForInput: false, isThinkingOrActing: true);
         _pill.ClearStepChips();
         _pill.ClearThought();
@@ -436,7 +494,7 @@ public partial class App : System.Windows.Application
         _policy.AllowGuardedVisualFallback = explicitState ?? !_policy.AllowGuardedVisualFallback;
         _prefs = _prefs with { VisualFallbackEnabled = _policy.AllowGuardedVisualFallback };
         _prefsStore?.Save(_prefs);
-        _tray?.SyncToggleStates(_prefs.VisualFallbackEnabled, _prefs.BringLaunchedAppsToFront, _prefs.EnableWindowsToasts);
+        _tray?.SyncToggleStates(_prefs.VisualFallbackEnabled, _prefs.BringLaunchedAppsToFront, _prefs.EnableWindowsToasts, _bridge?.SessionAutoAllow == true);
         _pill.SetVisualFallbackState(_policy.AllowGuardedVisualFallback);
         _pill.SetFooter($"MCP: {_mcpToolCount} tools | Visual: {(_policy.AllowGuardedVisualFallback ? "ON" : "OFF")} | Toggle: {_hotkeys.ActiveToggleHotkey} | PTT: {_hotkeys.ActivePttHotkey} | E-Stop: {_hotkeys.ActiveStopHotkey}");
     }
@@ -514,6 +572,8 @@ public partial class App : System.Windows.Application
             _pill.SetBusyMode(false);
             if (inSensitive)
                 _pill.SetState("Sensitive", "#A855F7", readyForInput: true, isThinkingOrActing: false);
+            else if (_bridge.SessionAutoAllow)
+                _pill.SetState("Auto-Allow", "#F59E0B", readyForInput: true, isThinkingOrActing: false);
             else
                 _pill.SetState("Idle", "#38BDF8", readyForInput: true, isThinkingOrActing: false);
             var replySummary = _activeTurnBuffer.Length == 0 ? $"Done ({stopReason})." : _activeTurnBuffer.ToString();
@@ -688,9 +748,17 @@ public partial class App : System.Windows.Application
                 ToggleBringToFront();
                 _pill.SetOutput($"Bring Launched Apps to Front: {(_bridge?.BringLaunchedAppsToFront == true ? "ON" : "OFF")}.");
                 break;
+            case SlashCommandKind.ToggleAutoAllow:
+                ToggleAutoAllow();
+                if (_sensitiveState?.IsActive != true)
+                    _pill.SetOutput(_bridge?.SessionAutoAllow == true
+                        ? "⚡ Session Auto-Allow ON — permission prompts will be skipped for this session (resets on /new, Ctrl+Alt+F12, or exit)."
+                        : "Session Auto-Allow OFF — normal confirmation gates restored.");
+                break;
             case SlashCommandKind.ClearOutput:
                 _pill.ClearStepChips();
                 _pill.ClearThought();
+                _overlay?.ClearAllVisuals();
                 _pill.SetOutput("Cleared.");
                 break;
         }
@@ -781,7 +849,7 @@ public partial class App : System.Windows.Application
         {
             await EndSensitiveSessionAsync();
         }
-        _overlay?.ClearIntent();
+        _overlay?.ClearAllVisuals();
         _pill?.SetState("STOPPED", "#EF4444", readyForInput: true);
         _audit?.Log("emergency_stop_triggered");
     }
@@ -824,6 +892,10 @@ public partial class App : System.Windows.Application
         var overlay = new OverlayWindow();
         overlay.Show();
         bool wdaOk = overlay.CaptureExcluded;
+        overlay.ShowScreenMessage(new ScreenWriteCommand("Yes, I can hear you", null, "#EF4444", "#F20A0A0C", null, 42, "pill", "upper_center", null, null, false, 0));
+        overlay.MovePilotCursor(new PilotCursorCommand("point", 320, 240, "#38BDF8", "Smoke", 120, 0));
+        await Task.Delay(60);
+        overlay.ClearAllVisuals();
         overlay.Close();
 
         if (!string.IsNullOrWhiteSpace(previewDir))

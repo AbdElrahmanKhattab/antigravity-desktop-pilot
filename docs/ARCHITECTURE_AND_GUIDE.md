@@ -65,13 +65,15 @@ flowchart LR
 ## 4. How the Planning & Execution Harness Works
 
 ### Exposed vs. Blocked MCP Tools
-- **Allowed (`9` tools):**
+- **Allowed (`12` tools):**
   - `windows`: lists desktop windows & dialogs (sensitive windows and hidden zero-area clutter are stripped).
   - `window`: `restore`, `minimize`, `maximize`, `bottom`, `front`, `move`, `resize`, and `close` (prompts user).
   - `launch`: opens safe apps, `https://` URLs, or `ms-settings:` pages; prompts user for unlisted executables.
   - `look`: UIA-first element/text/table inspection (`show="elements"`, `query`, `within`, `max_elements`); guarded `show="both"`/`"image"` visual fallback.
   - `act`: batched UI actions (`steps: [...]`) with `observation` and `expect` assertions.
   - `key_burst` / `repeat_until`: rapid local safe-key bursts (~65 ms/key) and condition-checked loops without repeated LLM round-trips (blocked in Sensitive Session).
+  - `screen_write` / `screen_clear`: Skydive-style on-screen typing banner & explanation cards (custom text/background color, font size, position, typewriter animation, Arabic/English RTL, capture-excluded).
+  - `pilot_cursor`: independent glowing ghost cursor (`move`, `point`, `circle`, `click`, `hide`) targeting explicit `(x, y)` or semantic `look` element references without moving the user's real mouse.
   - `memory_read` / `memory_save`: reads and stores concise per-app workflows locally.
 - **Hard-Blocked (`4` Nexus tools):** `notifications`, `clipboard`, `logs`, `screenshot` are stripped from `tools/list` and rejected at protocol level (`-32601`).
 
@@ -102,7 +104,7 @@ flowchart LR
 - **Push-to-Talk Voice:** `Alt+Shift+Space` (or `🎙` button inside the expanded modal). Press once to start listening (orb turns rose-red `Listening…`), press again to transcribe and run.
 - **Emergency Stop:** `Ctrl+Alt+F12` or `■ Stop`.
 - **Prompt History & Copy:** `Up`/`Down` arrows recall previous non-sensitive prompts; `📋` copies the latest non-sensitive reply.
-- **Local Slash Commands (0 tokens):** `/help`, `/new`, `/sensitive`, `/quota`, `/memory`, `/visual`, `/focus`, `/clear`.
+- **Local Slash Commands (0 tokens):** `/help`, `/new`, `/auto`, `/sensitive`, `/quota`, `/memory`, `/visual`, `/focus`, `/clear`.
 - **Available Models in Pill:**
   - `Hydrogen Med` (`gemini-4-hydrogen-medium`, default) & `Hydrogen Low` (`gemini-4-hydrogen-low`)
   - `Helium Low` (`gemini-helium-low`), `Helium Med` (`gemini-helium-medium`), `Helium High` (`gemini-helium-high`)

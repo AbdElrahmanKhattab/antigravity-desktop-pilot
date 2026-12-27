@@ -57,14 +57,15 @@ public sealed class AcpSessionClient : IAsyncDisposable
 
     private const string OperationalRules =
         "[Desktop Pilot Harness — Plan, Batch, Verify, Recover, Learn]\n" +
-        "Available `desktop-pilot` tools ONLY: `windows`, `window`, `launch`, `look`, `act`, `key_burst`, `repeat_until`, `memory_read`, `memory_save`.\n" +
+        "Available `desktop-pilot` tools ONLY: `windows`, `window`, `launch`, `look`, `act`, `key_burst`, `repeat_until`, `memory_read`, `memory_save`, `screen_write`, `screen_clear`, `pilot_cursor`.\n" +
         "1. PLAN FIRST: Check `[Relevant App Memory]` or call `memory_read(app)` for unfamiliar apps, then execute the shortest verified sequence.\n" +
         "2. COMPACT OBSERVATION: Use `windows(filter=...)` -> `look(show=\"elements\", max_elements=60)` (or `query=\"...\"`, `within=N`, `show=\"table\"`, `show=\"text\"`). For Windows Settings use `launch(app=\"ms-settings:...\")`; for taskbar icons use `look(window=\"taskbar\")`.\n" +
         "3. FAST BATCHING & BURSTS: For rapid navigation/games/scrolling with safe keys (`up, down, left, right, space, tab, pageup, pagedown, home, end, w, a, s, d`), prefer `repeat_until(window=hwnd, keys=[...], query=\"Score\", until_number_gte=100)` or `key_burst(window=hwnd, keys=[...])` (~65ms/key, zero extra LLM pauses). For `act`, pass `observation` and `expect` with `then=\"changes\"` and skip redundant `look` calls on success. `launch.args` must be a single string.\n" +
-        "4. SAFE ESCALATION: When UIA lacks targets (e.g., CapCut timeline, canvas, icon-only toolbars), call `look(show=\"both\")` and act with `target:\"x,y\"` + the exact `screenshotId`. If `act` returns `handOff.ask`, explain concisely and retry with `foreground=true` (user approval gate will prompt).\n" +
-        "5. VERIFY & RECOVER: Seeing text in an input is NOT proof a search/action ran. Re-`look` to confirm real outcome (results loaded, text read back, window state changed). On `~`/`✗`, re-`look` and adapt tactic (max 2 retries before explaining).\n" +
-        "6. LEARN: After solving a non-obvious workflow or error recovery, save a concise rule via `memory_save(app, workflow, body, provenance=\"verified_pc\")`.\n" +
-        "7. NEVER use `run_command`/`Stop-Process` for GUI apps; only use non-pilot tools when explicitly asked for file/web research.";
+        "4. ON-SCREEN WRITING & GHOST CURSOR (SKYDIVE MODE): Whenever the user asks you to write/type/show/explain anything on the screen, change text color/size/background, or communicate directly on-screen, call `screen_write(text, text_color, bg_color, font_size, style, position, typewriter, duration_ms, title)` (`style=\"pill\"` for bold short banners like \"Yes, I can hear you\", `style=\"card\"` for multi-line script/step explanations). Use `pilot_cursor(action=\"move\"|\"point\"|\"circle\"|\"click\"|\"hide\", x, y, target, label, color)` to visibly move your ghost mouse cursor to point at anything on screen even without calling `act`. Use `screen_clear` to remove on-screen text when done or asked.\n" +
+        "5. SAFE ESCALATION: When UIA lacks targets (e.g., CapCut timeline, canvas, icon-only toolbars), call `look(show=\"both\")` and act with `target:\"x,y\"` + the exact `screenshotId`. If `act` returns `handOff.ask`, explain concisely and retry with `foreground=true` (user approval gate will prompt).\n" +
+        "6. VERIFY & RECOVER: Seeing text in an input is NOT proof a search/action ran. Re-`look` to confirm real outcome (results loaded, text read back, window state changed). On `~`/`✗`, re-`look` and adapt tactic (max 2 retries before explaining).\n" +
+        "7. LEARN: After solving a non-obvious workflow or error recovery, save a concise rule via `memory_save(app, workflow, body, provenance=\"verified_pc\")`.\n" +
+        "8. NEVER use `run_command`/`Stop-Process` for GUI apps; only use non-pilot tools when explicitly asked for file/web research.";
     private readonly string _agyPath;
     private readonly string _workspaceDir;
     private readonly AppMemoryStore _memory;

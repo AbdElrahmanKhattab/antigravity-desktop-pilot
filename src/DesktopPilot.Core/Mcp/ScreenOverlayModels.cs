@@ -1,0 +1,124 @@
+using System.Text.Json.Nodes;
+using System.Text.RegularExpressions;
+
+namespace DesktopPilot.Core.Mcp;
+
+public sealed record ScreenWriteCommand(
+    string Text,
+    string? Title,
+    string TextColor,
+    string BackgroundColor,
+    string? BorderColor,
+    double FontSize,
+    string Style,
+    string Position,
+    int? X,
+    int? Y,
+    bool Typewriter,
+    int DurationMs);
+
+public sealed record ScreenClearCommand(bool IncludeCursor);
+
+public sealed record PilotCursorCommand(
+    string Action,
+    int X,
+    int Y,
+    string Color,
+    string? Label,
+    int SpeedMs,
+    int DurationMs);
+
+public static class OverlayColorParser
+{
+    private static readonly Regex HexPattern = new(@"^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$", RegexOptions.Compiled);
+
+    private static readonly Dictionary<string, string> NamedColors = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ["red"] = "#EF4444",
+        ["crimson"] = "#E11D48",
+        ["coral"] = "#F43F5E",
+        ["rose"] = "#FB7185",
+        ["orange"] = "#F97316",
+        ["amber"] = "#F59E0B",
+        ["yellow"] = "#FACC15",
+        ["gold"] = "#EAB308",
+        ["green"] = "#22C55E",
+        ["emerald"] = "#10B981",
+        ["lime"] = "#84CC16",
+        ["teal"] = "#14B8A6",
+        ["cyan"] = "#38BDF8",
+        ["sky"] = "#38BDF8",
+        ["blue"] = "#3B82F6",
+        ["indigo"] = "#6366F1",
+        ["purple"] = "#A855F7",
+        ["violet"] = "#8B5CF6",
+        ["pink"] = "#EC4899",
+        ["magenta"] = "#D946EF",
+        ["white"] = "#F8FAFC",
+        ["black"] = "#F20A0A0C",
+        ["solid_black"] = "#FF000000",
+        ["dark"] = "#F0090D16",
+        ["navy"] = "#F00F172A",
+        ["slate"] = "#EA1E293B",
+        ["gray"] = "#94A3B8",
+        ["grey"] = "#94A3B8",
+        ["glass"] = "#CC090D16",
+        ["transparent"] = "#00000000",
+        ["none"] = "#00000000"
+    };
+
+    public static string ParseHex(string? input, string fallback)
+    {
+        if (string.IsNullOrWhiteSpace(input)) return fallback;
+        var trimmed = input.Trim();
+        if (NamedColors.TryGetValue(trimmed, out var named)) return named;
+        if (HexPattern.IsMatch(trimmed)) return trimmed.ToUpperInvariant();
+        if (HexPattern.IsMatch("#" + trimmed)) return ("#" + trimmed).ToUpperInvariant();
+        return fallback;
+    }
+
+    public static bool ContainsArabic(string? text)
+    {
+        if (string.IsNullOrEmpty(text)) return false;
+        foreach (var ch in text)
+        {
+            if ((ch >= '\u0600' && ch <= '\u06FF') || (ch >= '\u0750' && ch <= '\u077F') || (ch >= '\u08A0' && ch <= '\u08FF'))
+                return true;
+        }
+        return false;
+    }
+}
+
+public static class OverlayFontSizeParser
+{
+    public const double MinFontSize = 14.0;
+    public const double MaxFontSize = 96.0;
+
+    public static double Parse(JsonNode? node, double defaultSize = 40.0)
+    {
+        if (node is null) return defaultSize;
+        if (node is JsonValue val)
+        {
+            if (val.TryGetValue<double>(out var d)) return Math.Clamp(d, MinFontSize, MaxFontSize);
+            if (val.TryGetValue<int>(out var i)) return Math.Clamp(i, MinFontSize, MaxFontSize);
+            if (val.TryGetValue<string>(out var s))
+            {
+                var norm = s.Trim().ToLowerInvariant();
+                if (double.TryParse(norm.TrimEnd('p', 'x', 't'), System.Globalization.CultureInfo.InvariantCulture, out var parsed))
+                    return Math.Clamp(parsed, MinFontSize, MaxFontSize);
+
+                return norm switch
+                {
+                    "xs" or "tiny" => 18.0,
+                    "sm" or "small" => 24.0,
+                    "md" or "medium" or "normal" => 36.0,
+                    "lg" or "large" or "big" => 48.0,
+                    "xl" or "huge" => 64.0,
+                    "xxl" or "giant" => 80.0,
+                    _ => defaultSize
+                };
+            }
+        }
+        return defaultSize;
+    }
+}

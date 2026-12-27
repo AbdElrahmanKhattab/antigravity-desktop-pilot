@@ -30,7 +30,8 @@ public enum ApprovalDecision
 {
     Deny,
     AllowOnce,
-    AllowForTask
+    AllowForTask,
+    AllowSession
 }
 
 public sealed class McpBridgeServer : IAsyncDisposable
@@ -57,9 +58,14 @@ public sealed class McpBridgeServer : IAsyncDisposable
     public string AuthToken { get; }
     public int Port { get; private set; }
     public volatile bool IsStopped;
+    public volatile bool SessionAutoAllow;
     public bool BringLaunchedAppsToFront { get; set; }
 
     public event Action<OverlayIntent>? OverlayIntentRaised;
+    public event Action<ScreenWriteCommand>? ScreenWriteRequested;
+    public event Action<ScreenClearCommand>? ScreenClearRequested;
+    public event Action<PilotCursorCommand>? PilotCursorRequested;
+    public event Action<bool>? SessionAutoAllowChanged;
     public event Action<int>? McpToolsListed;
     public event Action<string>? SensitiveSessionPaused;
     public event Action<string>? ScopeExpansionRequested;
@@ -89,9 +95,21 @@ public sealed class McpBridgeServer : IAsyncDisposable
         _listener = new TcpListener(IPAddress.Loopback, 0);
     }
 
+    public bool SetSessionAutoAllow(bool enabled)
+    {
+        if (enabled && _sensitiveState?.IsActive == true)
+            return false;
+        if (SessionAutoAllow == enabled) return true;
+        SessionAutoAllow = enabled;
+        _audit.Log("session_auto_allow_changed", new JsonObject { ["enabled"] = enabled });
+        SessionAutoAllowChanged?.Invoke(enabled);
+        return true;
+    }
+
     public void EndSensitiveSessionAndClear()
     {
         int calls = _sensitiveState?.End() ?? 0;
+        SetSessionAutoAllow(false);
         lock (_stateLock)
         {
             _lastElementBounds.Clear();
@@ -114,6 +132,7 @@ public sealed class McpBridgeServer : IAsyncDisposable
 
     public void RevokeLeases()
     {
+        SetSessionAutoAllow(false);
         lock (_stateLock)
         {
             _foregroundLeasedWindows.Clear();
@@ -236,6 +255,12 @@ public sealed class McpBridgeServer : IAsyncDisposable
                     filtered.Add(BuildKeyBurstToolSchema());
                 if (_policy.AllowedTools.Contains("repeat_until"))
                     filtered.Add(BuildRepeatUntilToolSchema());
+                if (_policy.AllowedTools.Contains("screen_write"))
+                    filtered.Add(BuildScreenWriteToolSchema());
+                if (_policy.AllowedTools.Contains("screen_clear"))
+                    filtered.Add(BuildScreenClearToolSchema());
+                if (_policy.AllowedTools.Contains("pilot_cursor"))
+                    filtered.Add(BuildPilotCursorToolSchema());
 
                 upstream["result"]!["tools"] = filtered;
                 McpToolsListed?.Invoke(filtered.Count);
@@ -426,7 +451,11 @@ public sealed class McpBridgeServer : IAsyncDisposable
                     lock (_stateLock) hasLease = _foregroundLeasedWindows.Contains(winKey);
                 }
 
-                if (hasLease)
+                if (SessionAutoAllow && sensitiveScope is null)
+                {
+                    _audit.Log("mcp_tool_auto_allowed", new JsonObject { ["tool"] = tname, ["reason"] = check.ConfirmationReason });
+                }
+                else if (hasLease)
                 {
                     _audit.Log("mcp_foreground_lease_used", new JsonObject { ["tool"] = tname, ["window"] = winKey });
                 }
@@ -444,7 +473,12 @@ public sealed class McpBridgeServer : IAsyncDisposable
                         decision = ok ? ApprovalDecision.AllowOnce : ApprovalDecision.Deny;
                     }
 
-                    if (decision == ApprovalDecision.AllowForTask && canLease)
+                    if (decision == ApprovalDecision.AllowSession && sensitiveScope is null)
+                    {
+                        SetSessionAutoAllow(true);
+                        _audit.Log("mcp_tool_auto_allowed", new JsonObject { ["tool"] = tname, ["reason"] = check.ConfirmationReason });
+                    }
+                    else if (decision == ApprovalDecision.AllowForTask && canLease)
                     {
                         lock (_stateLock) _foregroundLeasedWindows.Add(winKey);
                         _audit.Log("mcp_foreground_lease_granted", new JsonObject { ["tool"] = tname, ["window"] = winKey });
@@ -500,6 +534,21 @@ public sealed class McpBridgeServer : IAsyncDisposable
             if (tname.Equals("repeat_until", StringComparison.OrdinalIgnoreCase))
             {
                 return await HandleRepeatUntilAsync(idNode, targs, ct);
+            }
+
+            if (tname.Equals("screen_write", StringComparison.OrdinalIgnoreCase))
+            {
+                return HandleScreenWrite(idNode, targs);
+            }
+
+            if (tname.Equals("screen_clear", StringComparison.OrdinalIgnoreCase))
+            {
+                return HandleScreenClear(idNode, targs);
+            }
+
+            if (tname.Equals("pilot_cursor", StringComparison.OrdinalIgnoreCase))
+            {
+                return HandlePilotCursor(idNode, targs, sensitiveScope);
             }
 
             if (tname.Equals("launch", StringComparison.OrdinalIgnoreCase) &&
@@ -1451,6 +1500,203 @@ public sealed class McpBridgeServer : IAsyncDisposable
         }
         return false;
     }
+
+    private JsonObject HandleScreenWrite(JsonNode idNode, JsonObject? targs)
+    {
+        var text = (targs?["text"]?.GetValue<string?>() ?? "").Trim();
+        var title = targs?["title"]?.GetValue<string?>()?.Trim();
+        if (string.IsNullOrWhiteSpace(title)) title = null;
+
+        var rawStyle = (targs?["style"]?.GetValue<string?>() ?? "").Trim().ToLowerInvariant();
+        if (string.IsNullOrEmpty(rawStyle))
+            rawStyle = (text.Contains('\n') || text.Length > 75 || title is not null) ? "card" : "pill";
+        var style = rawStyle is "pill" or "card" or "subtitle" or "minimal" ? rawStyle : "pill";
+
+        var defaultBg = style == "minimal" ? "#00000000" : "#F20A0A0C";
+        var textColor = OverlayColorParser.ParseHex(
+            targs?["text_color"]?.GetValue<string?>() ?? targs?["color"]?.GetValue<string?>(),
+            "#F8FAFC");
+        var bgColor = OverlayColorParser.ParseHex(
+            targs?["bg_color"]?.GetValue<string?>() ?? targs?["background"]?.GetValue<string?>() ?? targs?["background_color"]?.GetValue<string?>(),
+            defaultBg);
+        var borderRaw = targs?["border_color"]?.GetValue<string?>();
+        string? borderColor = string.IsNullOrWhiteSpace(borderRaw) ? null : OverlayColorParser.ParseHex(borderRaw, "#38BDF8");
+
+        var defaultSize = style switch
+        {
+            "card" => 22.0,
+            "subtitle" => 28.0,
+            _ => 42.0
+        };
+        var fontSize = OverlayFontSizeParser.Parse(targs?["font_size"] ?? targs?["size"], defaultSize);
+
+        var rawPos = (targs?["position"]?.GetValue<string?>() ?? "").Trim().ToLowerInvariant().Replace('-', '_');
+        var position = rawPos is "upper_center" or "center" or "top" or "bottom" or "top_left" or "top_right" or "bottom_left" or "bottom_right" or "near_cursor"
+            ? rawPos
+            : (style == "subtitle" ? "bottom" : "upper_center");
+
+        int? x = TryGetInt(targs?["x"]);
+        int? y = TryGetInt(targs?["y"]);
+        bool typewriter = targs?["typewriter"] is not JsonValue tv || !tv.TryGetValue<bool>(out var tw) || tw;
+        int durationMs = TryGetInt(targs?["duration_ms"]) ?? 0;
+        if (durationMs > 0) durationMs = Math.Clamp(durationMs, 1000, 120000);
+        else durationMs = 0;
+
+        var cmd = new ScreenWriteCommand(
+            text, title, textColor, bgColor, borderColor,
+            fontSize, style, position, x, y, typewriter, durationMs);
+
+        _audit.Log("mcp_tool_call", new JsonObject
+        {
+            ["tool"] = "screen_write",
+            ["text"] = text,
+            ["style"] = style,
+            ["textColor"] = textColor,
+            ["bgColor"] = bgColor,
+            ["fontSize"] = fontSize
+        });
+        ScreenWriteRequested?.Invoke(cmd);
+        return TextContentResp(idNode, $"Displayed on screen (style={style}, textColor={textColor}, bgColor={bgColor}, fontSize={fontSize:0}, position={position}, typewriter={typewriter}).");
+    }
+
+    private JsonObject HandleScreenClear(JsonNode idNode, JsonObject? targs)
+    {
+        bool includeCursor = targs?["include_cursor"] is JsonValue cv && cv.TryGetValue<bool>(out var inc) && inc;
+        _audit.Log("mcp_tool_call", new JsonObject { ["tool"] = "screen_clear", ["includeCursor"] = includeCursor });
+        ScreenClearRequested?.Invoke(new ScreenClearCommand(includeCursor));
+        return TextContentResp(idNode, includeCursor ? "Cleared on-screen text and hid pilot cursor." : "Cleared on-screen text.");
+    }
+
+    private JsonObject HandlePilotCursor(JsonNode idNode, JsonObject? targs, SensitiveScope? sensitiveScope)
+    {
+        var action = (targs?["action"]?.GetValue<string?>() ?? "move").Trim().ToLowerInvariant();
+        if (action == "hide")
+        {
+            var hideCmd = new PilotCursorCommand("hide", 0, 0, "#38BDF8", null, 200, 0);
+            _audit.Log("mcp_tool_call", new JsonObject { ["tool"] = "pilot_cursor", ["action"] = "hide" });
+            PilotCursorRequested?.Invoke(hideCmd);
+            return TextContentResp(idNode, "Pilot ghost cursor hidden.");
+        }
+
+        int? x = TryGetInt(targs?["x"]);
+        int? y = TryGetInt(targs?["y"]);
+        var target = targs?["target"]?.ToJsonString().Trim('"');
+
+        if ((!x.HasValue || !y.HasValue) && !string.IsNullOrWhiteSpace(target))
+        {
+            (int X, int Y, int W, int H) rect;
+            bool found;
+            lock (_stateLock)
+            {
+                found = _lastElementBounds.TryGetValue(target, out rect) ||
+                        _lastElementBounds.TryGetValue($"[{target.Trim('[', ']')}]", out rect);
+            }
+            if (!found)
+                return ErrorResp(idNode, -32602, $"Could not resolve pilot_cursor target '{target}' from last look. Pass numeric x and y or call look first.");
+            x = rect.X + rect.W / 2;
+            y = rect.Y + rect.H / 2;
+        }
+
+        if (!x.HasValue || !y.HasValue)
+            return ErrorResp(idNode, -32602, "pilot_cursor requires numeric x and y or a valid target from look.");
+
+        if (sensitiveScope is not null && !sensitiveScope.Rect.ContainsPoint(x.Value, y.Value))
+            return ErrorResp(idNode, -32010, "scope_expansion_required: pilot_cursor target is outside the approved Sensitive Session region.");
+
+        var color = OverlayColorParser.ParseHex(targs?["color"]?.GetValue<string?>(), "#38BDF8");
+        var label = targs?["label"]?.GetValue<string?>()?.Trim();
+        if (string.IsNullOrWhiteSpace(label)) label = null;
+        int speedMs = Math.Clamp(TryGetInt(targs?["speed_ms"]) ?? 320, 80, 1500);
+        int durationMs = TryGetInt(targs?["duration_ms"]) ?? 0;
+        if (durationMs > 0) durationMs = Math.Clamp(durationMs, 1000, 120000);
+        else durationMs = 0;
+
+        var cmd = new PilotCursorCommand(action, x.Value, y.Value, color, label, speedMs, durationMs);
+        _audit.Log("mcp_tool_call", new JsonObject
+        {
+            ["tool"] = "pilot_cursor",
+            ["action"] = action,
+            ["x"] = x.Value,
+            ["y"] = y.Value,
+            ["color"] = color
+        });
+        PilotCursorRequested?.Invoke(cmd);
+        return TextContentResp(idNode, $"Pilot cursor {action} -> ({x.Value}, {y.Value}){(label is not null ? $" [{label}]" : "")}.");
+    }
+
+    private static int? TryGetInt(JsonNode? node)
+    {
+        if (node is not JsonValue val) return null;
+        if (val.TryGetValue<int>(out var i)) return i;
+        if (val.TryGetValue<long>(out var l)) return (int)Math.Clamp(l, int.MinValue, int.MaxValue);
+        if (val.TryGetValue<double>(out var d)) return (int)Math.Round(d);
+        if (val.TryGetValue<string>(out var s) && double.TryParse(s, System.Globalization.CultureInfo.InvariantCulture, out var p)) return (int)Math.Round(p);
+        return null;
+    }
+
+    private static JsonObject BuildScreenWriteToolSchema() => new()
+    {
+        ["name"] = "screen_write",
+        ["description"] = "Type or display rich Skydive-style text directly on the user's screen (click-through, capture-excluded). Supports custom font color, background color, font size, position, typewriter animation, Arabic/English RTL, and card mode for multi-line explanations or scripts.",
+        ["inputSchema"] = new JsonObject
+        {
+            ["type"] = "object",
+            ["additionalProperties"] = false,
+            ["required"] = new JsonArray("text"),
+            ["properties"] = new JsonObject
+            {
+                ["text"] = new JsonObject { ["type"] = "string", ["description"] = "Text to type/display on screen (supports Arabic and English, up to 1200 chars)." },
+                ["title"] = new JsonObject { ["type"] = "string", ["description"] = "Optional small accent header above the text (great for step/script explanations)." },
+                ["text_color"] = new JsonObject { ["type"] = "string", ["description"] = "Font color name (e.g. red, cyan, white, gold, green, purple) or hex (#EF4444)." },
+                ["bg_color"] = new JsonObject { ["type"] = "string", ["description"] = "Background color name (e.g. black, dark, navy, transparent) or hex (#F20A0A0C)." },
+                ["border_color"] = new JsonObject { ["type"] = "string", ["description"] = "Optional border highlight color name or hex." },
+                ["font_size"] = new JsonObject { ["description"] = "Numeric font size (14..96) or preset: xs, small, medium, large, xl, giant." },
+                ["style"] = new JsonObject { ["type"] = "string", ["enum"] = new JsonArray("pill", "card", "subtitle", "minimal") },
+                ["position"] = new JsonObject { ["type"] = "string", ["enum"] = new JsonArray("upper_center", "center", "top", "bottom", "top_left", "top_right", "bottom_left", "bottom_right", "near_cursor") },
+                ["x"] = new JsonObject { ["type"] = "integer", ["description"] = "Optional explicit screen X coordinate." },
+                ["y"] = new JsonObject { ["type"] = "integer", ["description"] = "Optional explicit screen Y coordinate." },
+                ["typewriter"] = new JsonObject { ["type"] = "boolean", ["description"] = "Animate typing character-by-character (default true)." },
+                ["duration_ms"] = new JsonObject { ["type"] = "integer", ["description"] = "Auto-hide after ms (0 = stay visible until updated or screen_clear)." }
+            }
+        }
+    };
+
+    private static JsonObject BuildScreenClearToolSchema() => new()
+    {
+        ["name"] = "screen_clear",
+        ["description"] = "Clear the on-screen text banner written by screen_write, and optionally hide the pilot ghost cursor.",
+        ["inputSchema"] = new JsonObject
+        {
+            ["type"] = "object",
+            ["additionalProperties"] = false,
+            ["properties"] = new JsonObject
+            {
+                ["include_cursor"] = new JsonObject { ["type"] = "boolean", ["description"] = "Also hide the pilot ghost cursor (default false)." }
+            }
+        }
+    };
+
+    private static JsonObject BuildPilotCursorToolSchema() => new()
+    {
+        ["name"] = "pilot_cursor",
+        ["description"] = "Visibly move, point, circle, pulse, or hide the Pilot's independent glowing ghost mouse cursor anywhere on screen without touching the user's real mouse or calling act.",
+        ["inputSchema"] = new JsonObject
+        {
+            ["type"] = "object",
+            ["additionalProperties"] = false,
+            ["properties"] = new JsonObject
+            {
+                ["action"] = new JsonObject { ["type"] = "string", ["enum"] = new JsonArray("move", "point", "circle", "click", "hide") },
+                ["x"] = new JsonObject { ["type"] = "integer", ["description"] = "Screen X coordinate in pixels." },
+                ["y"] = new JsonObject { ["type"] = "integer", ["description"] = "Screen Y coordinate in pixels." },
+                ["target"] = new JsonObject { ["type"] = "string", ["description"] = "Optional element index (e.g. \"[3]\") or name from the last look call." },
+                ["label"] = new JsonObject { ["type"] = "string", ["description"] = "Optional short floating badge beside the cursor tip." },
+                ["color"] = new JsonObject { ["type"] = "string", ["description"] = "Cursor accent color name or hex (default cyan #38BDF8)." },
+                ["speed_ms"] = new JsonObject { ["type"] = "integer", ["description"] = "Glide animation duration in ms (80..1500, default 320)." },
+                ["duration_ms"] = new JsonObject { ["type"] = "integer", ["description"] = "Optional auto-hide delay in ms (0 = stay visible)." }
+            }
+        }
+    };
 
     private static JsonObject BuildKeyBurstToolSchema() => new()
     {

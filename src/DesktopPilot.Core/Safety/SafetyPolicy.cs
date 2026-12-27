@@ -19,7 +19,13 @@ public sealed class SafetyPolicy
 
     private static readonly HashSet<string> DefaultAllowedTools = new(StringComparer.OrdinalIgnoreCase)
     {
-        "windows", "window", "look", "act", "launch", "memory_read", "memory_save", "key_burst", "repeat_until"
+        "windows", "window", "look", "act", "launch", "memory_read", "memory_save", "key_burst", "repeat_until",
+        "screen_write", "screen_clear", "pilot_cursor"
+    };
+
+    private static readonly HashSet<string> AllowedCursorActions = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "move", "point", "circle", "click", "hide"
     };
 
     public static readonly HashSet<string> AllowedBurstKeys = new(StringComparer.OrdinalIgnoreCase)
@@ -116,7 +122,8 @@ public sealed class SafetyPolicy
 
         if (args is null)
         {
-            return toolName.Equals("windows", StringComparison.OrdinalIgnoreCase)
+            return toolName.Equals("windows", StringComparison.OrdinalIgnoreCase) ||
+                   toolName.Equals("screen_clear", StringComparison.OrdinalIgnoreCase)
                 ? new ToolValidationResult(true)
                 : new ToolValidationResult(false, $"Tool '{toolName}' requires arguments.");
         }
@@ -292,6 +299,28 @@ public sealed class SafetyPolicy
             {
                 fgConfirmTriggered = true;
                 confirmReasons.Add($"Allow fast keyboard burst ({toolName}) on this window?");
+            }
+        }
+        else if (toolName.Equals("screen_write", StringComparison.OrdinalIgnoreCase))
+        {
+            var text = args["text"]?.GetValue<string?>();
+            if (string.IsNullOrWhiteSpace(text))
+                return new ToolValidationResult(false, "screen_write requires a non-empty 'text' string.");
+            if (text.Length > 1200)
+                return new ToolValidationResult(false, "screen_write text exceeds 1200 characters.");
+        }
+        else if (toolName.Equals("pilot_cursor", StringComparison.OrdinalIgnoreCase))
+        {
+            var action = (args["action"]?.GetValue<string?>() ?? "move").Trim();
+            if (!AllowedCursorActions.Contains(action))
+                return new ToolValidationResult(false, $"pilot_cursor action must be one of: {string.Join(", ", AllowedCursorActions)}.");
+
+            if (!action.Equals("hide", StringComparison.OrdinalIgnoreCase))
+            {
+                bool hasCoords = TryGetNumeric(args["x"]).HasValue && TryGetNumeric(args["y"]).HasValue;
+                bool hasTarget = !string.IsNullOrWhiteSpace(args["target"]?.ToJsonString().Trim('"'));
+                if (!hasCoords && !hasTarget)
+                    return new ToolValidationResult(false, "pilot_cursor requires numeric 'x' and 'y' coordinates or a semantic 'target' from look.");
             }
         }
 

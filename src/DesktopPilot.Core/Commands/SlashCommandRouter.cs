@@ -10,6 +10,7 @@ public enum SlashCommandKind
     OpenMemory,
     ToggleVisual,
     ToggleFocus,
+    ToggleAutoAllow,
     ClearOutput
 }
 
@@ -18,12 +19,13 @@ public static class SlashCommandRouter
     public const string HelpText =
         "Local Slash Commands (0 tokens, instant):\n" +
         "  /new        — Start a fresh ACP session\n" +
+        "  /auto       — Toggle Auto-Allow for this session (skip prompts; E-Stop resets)\n" +
         "  /sensitive  — Start or end Sensitive Session (privacy mode)\n" +
         "  /quota      — Toggle live Gemini Quota & Model Analytics\n" +
         "  /memory     — Open App Memory Viewer\n" +
         "  /visual     — Toggle Guarded Visual Fallback (ON/OFF)\n" +
         "  /focus      — Toggle Bring Launched Apps to Front (ON/OFF)\n" +
-        "  /clear      — Clear output and step chips\n" +
+        "  /clear      — Clear output, on-screen text, and ghost cursor\n" +
         "  /help       — Show this help\n\n" +
         "Global Hotkeys:\n" +
         "  Ctrl+Shift+Space — Toggle Pill\n" +
@@ -47,6 +49,7 @@ public static class SlashCommandRouter
             "/memory" or "/mem" => SlashCommandKind.OpenMemory,
             "/visual" => SlashCommandKind.ToggleVisual,
             "/focus" => SlashCommandKind.ToggleFocus,
+            "/auto" or "/autoallow" or "/allow-session" => SlashCommandKind.ToggleAutoAllow,
             "/clear" or "/cls" => SlashCommandKind.ClearOutput,
             _ => SlashCommandKind.None
         };

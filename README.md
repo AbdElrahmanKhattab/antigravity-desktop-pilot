@@ -10,7 +10,9 @@ A fast, lightweight, Windows-native desktop automation companion powered by your
 - **UIA-First, Focus-Safe Execution:** Inspects and acts on Windows apps in the background via UI Automation (`windows`, `look`, `act`) with fast local key bursts (`key_burst`, `repeat_until`) so your cursor, keyboard, and active window stay undisturbed whenever possible.
 - **Skydive Floating Orb & BiDi Arabic/English Pill:** Minimal `54x54` floating orb with animated thinking dots, expandable command modal, step chips, live thought preview, prompt history (`Up`/`Down`), one-click copy (`📋`), and instant `0`-token local slash commands.
 - **Native Click-Through Intent Overlay:** Transparent, no-activate, capture-excluded (`WDA_EXCLUDEFROMCAPTURE`) Win32/WPF overlay displaying ghost cursor, target highlight, and live action badge.
-- **Protocol-Level Safety Firewall:** Enforces a strict 9-tool MCP allowlist, SHA-256 pins `NexusWindows.exe`, blocks shells/interpreters and dangerous URIs, hard-blocks password managers/UAC/banking windows, enforces English + Arabic irreversible-action confirmations, and exposes a hardware-fast `Ctrl+Alt+F12` Emergency Stop.
+- **Skydive On-Screen Writing & Free Ghost Mouse (`screen_write`, `screen_clear`, `pilot_cursor`):** The Pilot can type directly on your screen with live typewriter animation, custom font colors, background colors, font sizes, pill/card layouts, and Arabic/English RTL — and visibly glide, point, or circle with its independent glowing ghost cursor anywhere on screen without touching your real mouse.
+- **Per-Session Auto-Allow (`⚡` / `/auto`):** Optionally skip interactive permission prompts for the active session (one click in the Pill, Tray, `/auto`, or `Session` on any approval banner). Never persisted across restarts, automatically blocked in Sensitive Session, preserves all hard security blocks (password managers, shells, blocked tools), and resets instantly on `+ New` or `Ctrl+Alt+F12` Emergency Stop.
+- **Protocol-Level Safety Firewall:** Enforces a strict 12-tool MCP allowlist, SHA-256 pins `NexusWindows.exe`, blocks shells/interpreters and dangerous URIs, hard-blocks password managers/UAC/banking windows, enforces English + Arabic irreversible-action confirmations, and exposes a hardware-fast `Ctrl+Alt+F12` Emergency Stop.
 - **Sensitive Session (Scoped Privacy Mode):** Lock the assistant to a single user-selected window/rectangle with protocol-level filtering, RAM-only Arabic/English regex redaction (`[PHONE_1]`, `[EMAIL_1]`, custom terms), zero disk audit content, and automatic `agy` conversation deletion on exit.
 - **Local Bilingual Push-to-Talk Voice:** Captures 16 kHz PCM into RAM only (`winmm.dll`) and transcribes locally via `Whisper.net` (Vulkan GPU or CPU) supporting Egyptian Arabic + English code-switching.
 - **Live Gemini Quota, Model Analytics & Per-App Memory:** Track 5-hour / weekly Gemini usage deltas per task, compare model speed vs. quota efficiency, and persist verified workflows locally per app.
@@ -75,13 +77,14 @@ A fast, lightweight, Windows-native desktop automation companion powered by your
 | Command | Alias | Action |
 | :--- | :--- | :--- |
 | `/help` | `/?` | Show slash commands and active hotkeys |
-| `/new` | `/reset` | Start a fresh ACP session (safely ends Sensitive Session if active) |
+| `/new` | `/reset` | Start a fresh ACP session (safely ends Sensitive Session & resets Auto-Allow) |
+| `/auto` | `/autoallow` | Toggle Session Auto-Allow (skip prompts for this session; E-Stop resets) |
 | `/sensitive` | `/privacy` | Start or end Sensitive Session (scoped privacy mode) |
 | `/quota` | `/usage` | Toggle live Gemini Quota & Model Analytics panel |
 | `/memory` | `/mem` | Open Per-App Memory Viewer |
 | `/visual` | — | Toggle Guarded Visual Fallback (`ON` / `OFF`) |
 | `/focus` | — | Toggle Bring Launched Apps to Front (`ON` / `OFF`) |
-| `/clear` | `/cls` | Clear Pill output, thought line, and step chips |
+| `/clear` | `/cls` | Clear Pill output, step chips, on-screen text, and ghost cursor |
 
 ---
 
