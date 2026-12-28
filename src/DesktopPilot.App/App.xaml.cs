@@ -13,6 +13,7 @@ using DesktopPilot.Core.Memory;
 using DesktopPilot.Core.Privacy;
 using DesktopPilot.Core.Safety;
 using DesktopPilot.Core.Settings;
+using DesktopPilot.Core.Ui;
 using DesktopPilot.Core.Voice;
 
 namespace DesktopPilot.App;
@@ -27,6 +28,8 @@ public partial class App : System.Windows.Application
     private TrayController? _tray;
     private ToastNotifier? _toast;
     private MemoryViewerWindow? _memoryViewer;
+    private HudWindow? _hudWindow;
+    private readonly HudSessionFeed _hudFeed = new();
     private HotkeyManager? _hotkeys;
     private AuditLogger? _audit;
     private SafetyPolicy? _policy;
@@ -195,6 +198,7 @@ public partial class App : System.Windows.Application
         _pill.SensitiveSessionRequested += async () => await StartSensitiveSessionAsync();
         _pill.EndSensitiveSessionRequested += EndSensitiveSessionAsync;
         _pill.AutoAllowToggleRequested += ToggleAutoAllow;
+        _pill.HudToggleRequested += ToggleHudWindow;
         _pill.MemoryViewerRequested += OpenMemoryViewer;
         _pill.QuotaRefreshRequested += RefreshQuotaPanelAsync;
         _pill.VisualFallbackToggled += enabled => ToggleVisualFallback(enabled);
@@ -239,7 +243,13 @@ public partial class App : System.Windows.Application
                     _overlay?.SetScopeBorder(fullRect);
                 }
             });
-            _bridge.OverlayIntentRaised += intent => Dispatcher.BeginInvoke(() => _overlay.ShowIntent(intent));
+            _bridge.OverlayIntentRaised += intent =>
+            {
+                Dispatcher.BeginInvoke(() => _overlay.ShowIntent(intent));
+                _hudFeed.AddAction(string.IsNullOrWhiteSpace(intent.Verb) ? "act" : intent.Verb, intent.Label);
+                _hudWindow?.SetCornerAutoShrink(true);
+                SyncHudState(HudOrbState.Tool, string.IsNullOrWhiteSpace(intent.Verb) ? "PILOT ACTING" : intent.Verb.ToUpperInvariant());
+            };
             _bridge.ScreenWriteRequested += cmd => _overlay.ShowScreenMessage(cmd);
             _bridge.ScreenClearRequested += cmd => _overlay.ClearScreenMessage(cmd.IncludeCursor);
             _bridge.PilotCursorRequested += cmd => _overlay.MovePilotCursor(cmd);
@@ -354,6 +364,8 @@ public partial class App : System.Windows.Application
             _quota?.ResetSession();
             _audit.BeginSensitiveSession();
             _sensitiveState.Start(scope);
+            _hudFeed.SetSensitiveMode(true);
+            SyncHudState(HudOrbState.Idle, "SENSITIVE STANDBY");
             _overlay.SetScopeBorder(scope.Rect);
             _pill.SetSensitiveMode(true);
             _pill.SetState("Sensitive", "#A855F7", readyForInput: true, isThinkingOrActing: false);
@@ -372,6 +384,8 @@ public partial class App : System.Windows.Application
     {
         var sensitiveSessionId = _acp?.SessionId;
         _bridge?.EndSensitiveSessionAndClear();
+        _hudFeed.SetSensitiveMode(false);
+        SyncHudState(HudOrbState.Idle, "STANDBY");
         _overlay?.SetScopeBorder(null);
         _pill?.SetSensitiveMode(false);
         if (_acp is not null)
@@ -540,6 +554,8 @@ public partial class App : System.Windows.Application
         _overlay.ShowCursorThinking(
             _sensitiveState?.IsActive == true ? "scoped thinking…" : "looking / reading screen",
             _sensitiveState?.IsActive == true ? CursorMood.Sensitive : CursorMood.Thinking);
+        _hudFeed.AddTranscript("YOU", _sensitiveState?.IsActive == true ? "[Redacted Prompt]" : prompt);
+        SyncHudState(HudOrbState.Normal, "PROCESSING");
 
         var turnSw = Stopwatch.StartNew();
         var beforeQuotaTask = AgyUsageClient.FetchAsync();
@@ -566,6 +582,7 @@ public partial class App : System.Windows.Application
                 prompt = _sensitiveState.Redactor.Redact(prompt, activeScope.RedactionOptions);
             }
 
+            prompt = AdhdPromptFormatter.Apply(prompt, _prefs.AdhdModeEnabled);
             var (stopReason, usage) = await _acp.SendPromptAsync(prompt);
             turnSw.Stop();
 
@@ -588,6 +605,10 @@ public partial class App : System.Windows.Application
                 _pill.SetState("Idle", "#38BDF8", readyForInput: true, isThinkingOrActing: false);
             var replySummary = _activeTurnBuffer.Length == 0 ? $"Done ({stopReason})." : _activeTurnBuffer.ToString();
             if (_activeTurnBuffer.Length == 0) _pill.SetOutput(replySummary);
+            _hudFeed.AddTranscript("PILOT", replySummary);
+            _hudWindow?.SetCornerAutoShrink(false);
+            SyncHudState(HudOrbState.Success, "DONE", afterQuota);
+            _ = Task.Delay(1800).ContinueWith(_ => SyncHudState(HudOrbState.Idle, inSensitive ? "SENSITIVE STANDBY" : "STANDBY", afterQuota));
 
             if (_analytics is not null && _sensitiveState?.IsActive != true)
             {
@@ -765,13 +786,113 @@ public partial class App : System.Windows.Application
                         ? "⚡ Session Auto-Allow ON — permission prompts will be skipped for this session (resets on /new, Ctrl+Alt+F12, or exit)."
                         : "Session Auto-Allow OFF — normal confirmation gates restored.");
                 break;
+            case SlashCommandKind.ToggleHud:
+                ToggleHudWindow();
+                break;
             case SlashCommandKind.ClearOutput:
                 _pill.ClearStepChips();
                 _pill.ClearThought();
+                _hudFeed.Clear();
+                SyncHudState(HudOrbState.Idle, "STANDBY");
                 _overlay?.ClearAllVisuals();
                 _pill.SetOutput("Cleared.");
                 break;
         }
+    }
+
+    private void ToggleHudWindow()
+    {
+        Dispatcher.Invoke(() =>
+        {
+            if (_hudWindow is { IsLoaded: true })
+            {
+                if (_hudWindow.IsVisible)
+                {
+                    _hudWindow.Hide();
+                }
+                else
+                {
+                    _hudWindow.Show();
+                    _hudWindow.Activate();
+                    SyncHudState(HudOrbState.Idle, _sensitiveState?.IsActive == true ? "SENSITIVE STANDBY" : "STANDBY");
+                }
+                return;
+            }
+
+            _hudWindow = new HudWindow();
+            _hudWindow.PromptSubmitted += HandlePromptAsync;
+            _hudWindow.StopRequested += TriggerEmergencyStop;
+            _hudWindow.PttToggleRequested += async () => await TogglePttAsync();
+            _hudWindow.VisualFallbackToggled += enabled => ToggleVisualFallback(enabled);
+            _hudWindow.FocusToggled += ToggleBringToFront;
+            _hudWindow.SensitiveToggleRequested += async () => await StartSensitiveSessionAsync();
+            _hudWindow.AutoAllowToggleRequested += ToggleAutoAllow;
+            _hudWindow.AdhdModeChanged += enabled =>
+            {
+                _prefs = _prefs with { AdhdModeEnabled = enabled };
+                _prefsStore?.Save(_prefs);
+                SyncHudState(HudOrbState.Idle, "STANDBY");
+            };
+            _hudWindow.AccentHexChanged += hex =>
+            {
+                _prefs = _prefs with { HudAccentHex = hex };
+                _prefsStore?.Save(_prefs);
+                SyncHudState(HudOrbState.Idle, "STANDBY");
+            };
+            _hudWindow.Closed += (_, _) => _hudWindow = null;
+            _hudWindow.Show();
+            SyncHudState(HudOrbState.Idle, _sensitiveState?.IsActive == true ? "SENSITIVE STANDBY" : "STANDBY");
+        });
+    }
+
+    private void SyncHudState(HudOrbState state, string statusLabel, AccountUsageSnapshot? quotaSnap = null)
+    {
+        if (_hudWindow is not { IsLoaded: true }) return;
+        bool sensitive = _sensitiveState?.IsActive == true;
+        var snap = OrbStateMapper.BuildSnapshot(state, sensitive, _prefs.HudAccentHex);
+
+        var transcript = _hudFeed.GetTranscript()
+            .Select(t => new { role = t.Role, text = t.Text })
+            .ToArray();
+        var actions = _hudFeed.GetActions()
+            .Take(25)
+            .Select(a => new { tool = a.ToolName, summary = a.Summary, time = a.TimestampUtc.ToLocalTime().ToString("HH:mm:ss") })
+            .ToArray();
+
+        double? q5h = null;
+        double? qWk = null;
+        if (quotaSnap is not null)
+        {
+            var geminiGroup = quotaSnap.Groups.FirstOrDefault(g => g.Name.Contains("gemini", StringComparison.OrdinalIgnoreCase))
+                              ?? quotaSnap.Groups.FirstOrDefault();
+            if (geminiGroup is not null)
+            {
+                var b5 = geminiGroup.Buckets.FirstOrDefault(b => b.Window.Contains("5", StringComparison.OrdinalIgnoreCase) || b.Name.Contains("5", StringComparison.OrdinalIgnoreCase));
+                var bWk = geminiGroup.Buckets.FirstOrDefault(b => b.Window.Contains("week", StringComparison.OrdinalIgnoreCase) || b.Name.Contains("week", StringComparison.OrdinalIgnoreCase));
+                if (b5 is not null) q5h = b5.RemainingFraction * 100.0;
+                if (bWk is not null) qWk = bWk.RemainingFraction * 100.0;
+            }
+        }
+
+        _hudWindow.PushState(new
+        {
+            orbState = state.ToString().ToLowerInvariant(),
+            accentHex = snap.AccentHex,
+            statusLabel = string.IsNullOrWhiteSpace(statusLabel) ? snap.StatusLabel : statusLabel,
+            sensitive,
+            autoAllow = _bridge?.SessionAutoAllow == true,
+            visualFallback = _policy?.AllowGuardedVisualFallback == true,
+            bringToFront = _bridge?.BringLaunchedAppsToFront == true,
+            adhdMode = _prefs.AdhdModeEnabled,
+            model = _acp?.ActiveModel ?? _prefs.SelectedModel,
+            mcpTools = _mcpToolCount > 0 ? _mcpToolCount : 12,
+            tokens = _quota?.SessionTotalTokens ?? 0,
+            health = _quota?.GetContextHealth(_prefs.SessionTokenWarningThreshold) ?? "Healthy",
+            q5h,
+            qWk,
+            transcript,
+            actions
+        });
     }
 
     private async Task<bool> RunDoctorAsync()

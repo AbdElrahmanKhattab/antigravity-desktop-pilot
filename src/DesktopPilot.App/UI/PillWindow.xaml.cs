@@ -35,6 +35,7 @@ public partial class PillWindow : Window
     public event Action? SensitiveSessionRequested;
     public event Func<Task>? EndSensitiveSessionRequested;
     public event Action? AutoAllowToggleRequested;
+    public event Action? HudToggleRequested;
     public event Action<double, double>? PositionChanged;
 
     public PillWindow()
@@ -168,6 +169,7 @@ public partial class PillWindow : Window
     }
 
     private void MicBtn_Click(object sender, RoutedEventArgs e) => PttToggleRequested?.Invoke();
+    private void HudBtn_Click(object sender, RoutedEventArgs e) => HudToggleRequested?.Invoke();
 
     public void SetBusyMode(bool busy)
     {
