@@ -82,10 +82,46 @@ pause
 
     $zipHash = (Get-FileHash -LiteralPath $ZipPath -Algorithm SHA256).Hash.ToLowerInvariant()
     $zipSizeMb = [Math]::Round((Get-Item -LiteralPath $ZipPath).Length / 1MB, 2)
-    Set-Content -LiteralPath $SumsPath -Value "$zipHash  $StageName.zip" -Encoding Ascii
+    Write-Host "[OK] Portable ZIP ready: $ZipPath ($zipSizeMb MB)" -ForegroundColor Green
 
-    Write-Host "[OK] Release archive ready: $ZipPath ($zipSizeMb MB)" -ForegroundColor Green
-    Write-Host "[OK] SHA-256: $zipHash" -ForegroundColor Green
+    # Publish branded single-file Setup .exe embedding the portable ZIP payload
+    $InstallerTemp = Join-Path $DistRoot '_installer-publish'
+    $SetupExeName  = "AntigravityDesktopPilot-Setup-v$Version-win-x64.exe"
+    $SetupExePath  = Join-Path $DistRoot $SetupExeName
+    if (Test-Path -LiteralPath $InstallerTemp) { Remove-Item -LiteralPath $InstallerTemp -Recurse -Force }
+    if (Test-Path -LiteralPath $SetupExePath) { Remove-Item -LiteralPath $SetupExePath -Force }
+
+    Write-Host "=== Building Branded Single-File Installer: $SetupExeName ===" -ForegroundColor Cyan
+    & dotnet publish src\DesktopPilot.Installer\DesktopPilot.Installer.csproj `
+        -c Release -r win-x64 --self-contained true `
+        -p:Version=$Version `
+        -p:PublishSingleFile=true `
+        -p:IncludeNativeLibrariesForSelfExtract=true `
+        -p:EnableCompressionInSingleFile=true `
+        -p:DebugType=None -p:DebugSymbols=false `
+        "-p:PayloadZipPath=$ZipPath" `
+        -o $InstallerTemp --nologo
+    if ($LASTEXITCODE -ne 0) { throw "dotnet publish DesktopPilot.Installer failed ($LASTEXITCODE)." }
+
+    $builtSetup = Join-Path $InstallerTemp 'AntigravityDesktopPilot-Setup.exe'
+    if (-not (Test-Path -LiteralPath $builtSetup)) {
+        throw "Expected installer executable at $builtSetup."
+    }
+    Copy-Item -LiteralPath $builtSetup -Destination $SetupExePath -Force
+    Remove-Item -LiteralPath $InstallerTemp -Recurse -Force -ErrorAction SilentlyContinue
+
+    $setupHash = (Get-FileHash -LiteralPath $SetupExePath -Algorithm SHA256).Hash.ToLowerInvariant()
+    $setupSizeMb = [Math]::Round((Get-Item -LiteralPath $SetupExePath).Length / 1MB, 2)
+
+    $sumsLines = @(
+        "$setupHash  $SetupExeName",
+        "$zipHash  $StageName.zip"
+    )
+    [System.IO.File]::WriteAllText($SumsPath, ($sumsLines -join "`n") + "`n", [System.Text.UTF8Encoding]::new($false))
+
+    Write-Host "[OK] Branded Setup EXE ready: $SetupExePath ($setupSizeMb MB)" -ForegroundColor Green
+    Write-Host "[OK] Setup SHA-256 : $setupHash" -ForegroundColor Green
+    Write-Host "[OK] ZIP SHA-256   : $zipHash" -ForegroundColor Green
 } finally {
     Pop-Location
 }

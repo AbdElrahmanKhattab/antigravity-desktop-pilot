@@ -1,0 +1,20 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net9.0-windows10.0.19041.0</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <UseWindowsForms>true</UseWindowsForms>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <ApplicationIcon>..\..\assets\antigravity-desktop-pilot.ico</ApplicationIcon>
+    <AssemblyName>AntigravityDesktopPilot-Setup</AssemblyName>
+    <Product>Antigravity Desktop Pilot Setup</Product>
+    <Company>AbdElrahman Khattab</Company>
+    <Authors>AbdElrahman Khattab</Authors>
+  </PropertyGroup>
+  <ItemGroup>
+    <Resource Include="..\..\assets\antigravity-desktop-pilot-icon-squircle-1024.png" Link="Assets\logo.png" />
+    <Resource Include="..\..\assets\antigravity-desktop-pilot.ico" Link="Assets\app.ico" />
+    <EmbeddedResource Include="$(PayloadZipPath)" LogicalName="DesktopPilot.Payload.zip" Condition="'$(PayloadZipPath)' != '' and Exists('$(PayloadZipPath)')" />
+  </ItemGroup>
+</Project>

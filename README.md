@@ -73,19 +73,19 @@ Most desktop AI agents either require a paid external LLM API key, constantly ta
 
 ## Download & Setup Guide
 
-### Option 1 — Normal Windows Users (Recommended · No Coding or .NET SDK Required)
+### Option 1 — One-Click Windows Installer (Recommended · No Coding or .NET SDK Required)
 
-Download the pre-built, self-contained Windows x64 package from **[GitHub Releases](https://github.com/AbdElrahmanKhattab/antigravity-desktop-pilot/releases/latest)**:
+Download the branded self-contained Windows x64 installer from **[GitHub Releases](https://github.com/AbdElrahmanKhattab/antigravity-desktop-pilot/releases/latest)**:
 
-1. **Prerequisite:** Make sure [Google Antigravity CLI (`agy.exe`)](https://antigravity.google) is installed and signed in on your PC.
-2. Download **`AntigravityDesktopPilot-v1.0.0-win-x64.zip`** from the [Latest Release](https://github.com/AbdElrahmanKhattab/antigravity-desktop-pilot/releases/latest) *(optional: verify against `SHA256SUMS.txt`)*.
-3. Right-click the ZIP → **Extract All…**
-4. Double-click **`Install-And-Run.cmd`**:
-   - Installs cleanly into `%LOCALAPPDATA%\Programs\AntigravityDesktopPilot` (zero admin rights, zero Registry/`PATH` changes).
-   - Automatically downloads and SHA-256 verifies `NexusWindows v3.20.14` (~13 MB).
-   - Offers to download the optional offline bilingual Whisper voice model (~181 MB).
-   - Creates **Desktop** and **Start Menu** shortcuts with the Antigravity Desktop Pilot icon and launches the app!
-5. To uninstall anytime, double-click **`Uninstall-DesktopPilot.cmd`**.
+1. Download **`AntigravityDesktopPilot-Setup-v1.0.0-win-x64.exe`** from the [Latest Release](https://github.com/AbdElrahmanKhattab/antigravity-desktop-pilot/releases/latest) *(optional: verify against `SHA256SUMS.txt`)*.
+2. Double-click **`AntigravityDesktopPilot-Setup-v1.0.0-win-x64.exe`**:
+   - Automatically checks for **Google Antigravity CLI (`agy.exe`)** — if not installed yet, opens `https://antigravity.google` for you and lets you re-check with one click.
+   - Lets you choose your install folder (defaults to `%LOCALAPPDATA%\Programs\AntigravityDesktopPilot`, zero admin rights, zero Registry/`PATH` edits).
+   - Automatically downloads & SHA-256 verifies `NexusWindows v3.20.14` (~13 MB), with an optional checkbox for the offline Arabic + English Whisper voice model (~181 MB).
+   - Creates **Desktop** and **Start Menu** shortcuts with the custom app icon (right-click the shortcut → **Pin to taskbar** on Windows 11 for taskbar access) and launches the app!
+3. To uninstall anytime, use the Start Menu **Uninstall Antigravity Desktop Pilot** shortcut or `Uninstall-DesktopPilot.cmd`.
+
+> Prefer a portable ZIP without the GUI installer? Download **`AntigravityDesktopPilot-v1.0.0-win-x64.zip`** from the same release, extract it, and double-click **`Install-And-Run.cmd`**.
 
 ---
 

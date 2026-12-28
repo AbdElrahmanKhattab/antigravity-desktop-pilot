@@ -49,11 +49,16 @@ if ($Uninstall) {
         Stop-Process -Force -ErrorAction SilentlyContinue
     Start-Sleep -Milliseconds 400
 
+    $startFolder = Join-Path ([Environment]::GetFolderPath('Programs')) 'Antigravity Desktop Pilot'
     foreach ($lnk in @($DesktopLnk, $StartLnk)) {
         if (Test-Path -LiteralPath $lnk) {
             Remove-Item -LiteralPath $lnk -Force -ErrorAction SilentlyContinue
             Write-Host "[OK] Removed shortcut: $lnk" -ForegroundColor Green
         }
+    }
+    if (Test-Path -LiteralPath $startFolder) {
+        Remove-Item -LiteralPath $startFolder -Recurse -Force -ErrorAction SilentlyContinue
+        Write-Host "[OK] Removed Start Menu folder: $startFolder" -ForegroundColor Green
     }
 
     if ($PurgeData -and (Test-Path -LiteralPath $DataRoot)) {

@@ -13,6 +13,8 @@ Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "DesktopPilot.Tests", "tests
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "DesktopPilot.Bridge", "src\DesktopPilot.Bridge\DesktopPilot.Bridge.csproj", "{A3CC307B-1B0C-4075-9B6B-10E3F825C4FD}"
 EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "DesktopPilot.Installer", "src\DesktopPilot.Installer\DesktopPilot.Installer.csproj", "{87068C58-7AEE-4DBC-9802-888A4A2EA0BE}"
+EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
 		Debug|Any CPU = Debug|Any CPU
@@ -71,6 +73,18 @@ Global
 		{A3CC307B-1B0C-4075-9B6B-10E3F825C4FD}.Release|x64.Build.0 = Release|Any CPU
 		{A3CC307B-1B0C-4075-9B6B-10E3F825C4FD}.Release|x86.ActiveCfg = Release|Any CPU
 		{A3CC307B-1B0C-4075-9B6B-10E3F825C4FD}.Release|x86.Build.0 = Release|Any CPU
+		{87068C58-7AEE-4DBC-9802-888A4A2EA0BE}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{87068C58-7AEE-4DBC-9802-888A4A2EA0BE}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{87068C58-7AEE-4DBC-9802-888A4A2EA0BE}.Debug|x64.ActiveCfg = Debug|Any CPU
+		{87068C58-7AEE-4DBC-9802-888A4A2EA0BE}.Debug|x64.Build.0 = Debug|Any CPU
+		{87068C58-7AEE-4DBC-9802-888A4A2EA0BE}.Debug|x86.ActiveCfg = Debug|Any CPU
+		{87068C58-7AEE-4DBC-9802-888A4A2EA0BE}.Debug|x86.Build.0 = Debug|Any CPU
+		{87068C58-7AEE-4DBC-9802-888A4A2EA0BE}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{87068C58-7AEE-4DBC-9802-888A4A2EA0BE}.Release|Any CPU.Build.0 = Release|Any CPU
+		{87068C58-7AEE-4DBC-9802-888A4A2EA0BE}.Release|x64.ActiveCfg = Release|Any CPU
+		{87068C58-7AEE-4DBC-9802-888A4A2EA0BE}.Release|x64.Build.0 = Release|Any CPU
+		{87068C58-7AEE-4DBC-9802-888A4A2EA0BE}.Release|x86.ActiveCfg = Release|Any CPU
+		{87068C58-7AEE-4DBC-9802-888A4A2EA0BE}.Release|x86.Build.0 = Release|Any CPU
 	EndGlobalSection
 	GlobalSection(SolutionProperties) = preSolution
 		HideSolutionNode = FALSE
@@ -80,5 +94,6 @@ Global
 		{942ABB75-F460-4C83-AA01-C2C464E0F0CC} = {827E0CD3-B72D-47B6-A68D-7590B98EB39B}
 		{5BB936BF-BABB-463F-8000-538AF03C3972} = {827E0CD3-B72D-47B6-A68D-7590B98EB39B}
 		{A3CC307B-1B0C-4075-9B6B-10E3F825C4FD} = {827E0CD3-B72D-47B6-A68D-7590B98EB39B}
+		{87068C58-7AEE-4DBC-9802-888A4A2EA0BE} = {827E0CD3-B72D-47B6-A68D-7590B98EB39B}
 	EndGlobalSection
 EndGlobal
