@@ -73,19 +73,31 @@ Most desktop AI agents either require a paid external LLM API key, constantly ta
 
 ## Download & Setup Guide
 
-### Step 1 — Download the Repository
+### Option 1 — Normal Windows Users (Recommended · No Coding or .NET SDK Required)
 
-**Option A — Clone with Git (recommended for updates & PRs):**
+Download the pre-built, self-contained Windows x64 package from **[GitHub Releases](https://github.com/AbdElrahmanKhattab/antigravity-desktop-pilot/releases/latest)**:
+
+1. **Prerequisite:** Make sure [Google Antigravity CLI (`agy.exe`)](https://antigravity.google) is installed and signed in on your PC.
+2. Download **`AntigravityDesktopPilot-v1.0.0-win-x64.zip`** from the [Latest Release](https://github.com/AbdElrahmanKhattab/antigravity-desktop-pilot/releases/latest) *(optional: verify against `SHA256SUMS.txt`)*.
+3. Right-click the ZIP → **Extract All…**
+4. Double-click **`Install-And-Run.cmd`**:
+   - Installs cleanly into `%LOCALAPPDATA%\Programs\AntigravityDesktopPilot` (zero admin rights, zero Registry/`PATH` changes).
+   - Automatically downloads and SHA-256 verifies `NexusWindows v3.20.14` (~13 MB).
+   - Offers to download the optional offline bilingual Whisper voice model (~181 MB).
+   - Creates **Desktop** and **Start Menu** shortcuts with the Antigravity Desktop Pilot icon and launches the app!
+5. To uninstall anytime, double-click **`Uninstall-DesktopPilot.cmd`**.
+
+---
+
+### Option 2 — Developers & Contributors (Build From Source)
+
+#### Step 1 — Clone the Repository
 ```powershell
 git clone https://github.com/AbdElrahmanKhattab/antigravity-desktop-pilot.git
 cd antigravity-desktop-pilot
 ```
 
-**Option B — Download ZIP (no Git required):**
-1. Click **Code → Download ZIP** on GitHub and extract it to a permanent folder (for example `D:\Work\antigravity-desktop-pilot`).
-2. Open PowerShell in that folder.
-
-### Step 2 — Run the Automated Bootstrap Script
+#### Step 2 — Run the Automated Bootstrap Script
 
 Large third-party runtime binaries (`NexusWindows.exe v3.20.14` and the optional `Whisper` model) are intentionally excluded from Git and fetched locally with strict SHA-256 verification (see [vendor/README.md](vendor/README.md)):
 
@@ -100,7 +112,7 @@ Large third-party runtime binaries (`NexusWindows.exe v3.20.14` and the optional
 > If Windows PowerShell blocks local scripts, run once for the current window:
 > `powershell -ExecutionPolicy Bypass -File .\scripts\setup.ps1`
 
-### Step 3 — Verify Your Environment (`--doctor`)
+#### Step 3 — Verify Your Environment (`--doctor`)
 
 ```powershell
 .\src\DesktopPilot.App\bin\Release\net9.0-windows10.0.19041.0\DesktopPilot.App.exe --doctor | Out-Host
@@ -115,7 +127,7 @@ DOCTOR_VOICE: modelExists=True micDevices=1 path=...
 DOCTOR_STATUS: READY
 ```
 
-### Step 4 — Run the Isolated End-to-End Smoke Test (`--smoke-test`)
+#### Step 4 — Run the Isolated End-to-End Smoke Test (`--smoke-test`)
 
 Proves the full live stack (`agy.exe acp` → `DesktopPilot.Bridge.exe` → `McpBridgeServer` → `NexusWindows.exe` → `OverlayWindow`) against a tiny auto-closing window without touching your apps:
 
@@ -123,7 +135,7 @@ Proves the full live stack (`agy.exe acp` → `DesktopPilot.Bridge.exe` → `Mcp
 .\src\DesktopPilot.App\bin\Release\net9.0-windows10.0.19041.0\DesktopPilot.App.exe --smoke-test | Out-Host
 ```
 
-### Step 5 — Launch Antigravity Desktop Pilot
+#### Step 5 — Launch Antigravity Desktop Pilot
 
 ```powershell
 .\src\DesktopPilot.App\bin\Release\net9.0-windows10.0.19041.0\DesktopPilot.App.exe

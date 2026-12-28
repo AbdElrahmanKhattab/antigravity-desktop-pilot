@@ -58,6 +58,7 @@ if (Test-FileSha256 -Path $NexusExe -ExpectedHash $NexusExeSha256) {
     Write-Host '[OK] NexusWindows.exe v3.20.14 already present and SHA-256 verified.' -ForegroundColor Green
 } else {
     $tempZip = Join-Path ([System.IO.Path]::GetTempPath()) ("NexusWindows-v3.20.14-" + [guid]::NewGuid().ToString('N') + '.zip')
+    $tempExtract = Join-Path ([System.IO.Path]::GetTempPath()) ("NexusWindows-extract-" + [guid]::NewGuid().ToString('N'))
     try {
         Write-Host "Downloading NexusWindows v3.20.14 from $NexusUrl ..."
         Invoke-WebRequest -Uri $NexusUrl -OutFile $tempZip -UseBasicParsing
@@ -65,14 +66,24 @@ if (Test-FileSha256 -Path $NexusExe -ExpectedHash $NexusExeSha256) {
             $got = (Get-FileHash -LiteralPath $tempZip -Algorithm SHA256).Hash
             throw "SHA-256 mismatch for NexusWindows-win-x64.zip! Expected $NexusZipSha256, got $got."
         }
-        Write-Host '[OK] NexusWindows ZIP SHA-256 verified. Extracting...' -ForegroundColor Green
-        Expand-Archive -LiteralPath $tempZip -DestinationPath $NexusDir -Force
+        Write-Host '[OK] NexusWindows ZIP SHA-256 verified. Extracting engine...' -ForegroundColor Green
+        Expand-Archive -LiteralPath $tempZip -DestinationPath $tempExtract -Force
+        $engineExe = Join-Path $tempExtract 'engine\NexusWindows.exe'
+        $engineGuards = Join-Path $tempExtract 'engine\garde-fous.json'
+        if (-not (Test-Path -LiteralPath $engineExe)) {
+            throw 'Expected engine\NexusWindows.exe inside NexusWindows-win-x64.zip.'
+        }
+        Copy-Item -LiteralPath $engineExe -Destination $NexusExe -Force
+        if (Test-Path -LiteralPath $engineGuards) {
+            Copy-Item -LiteralPath $engineGuards -Destination (Join-Path $NexusDir 'garde-fous.json') -Force
+        }
         if (-not (Test-FileSha256 -Path $NexusExe -ExpectedHash $NexusExeSha256)) {
             throw "SHA-256 mismatch for extracted NexusWindows.exe! Expected $NexusExeSha256."
         }
         Write-Host '[OK] NexusWindows.exe SHA-256 verified.' -ForegroundColor Green
     } finally {
         if (Test-Path -LiteralPath $tempZip) { Remove-Item -LiteralPath $tempZip -Force -ErrorAction SilentlyContinue }
+        if (Test-Path -LiteralPath $tempExtract) { Remove-Item -LiteralPath $tempExtract -Recurse -Force -ErrorAction SilentlyContinue }
     }
 }
 

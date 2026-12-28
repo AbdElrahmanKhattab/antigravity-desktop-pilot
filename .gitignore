@@ -11,6 +11,7 @@ TestResults/
 *.coverage
 *.coveragexml
 publish/
+dist/
 
 # Third-party & large runtime binaries (fetched via scripts/setup.ps1 with SHA-256 verification)
 vendor/nexus-windows/*
