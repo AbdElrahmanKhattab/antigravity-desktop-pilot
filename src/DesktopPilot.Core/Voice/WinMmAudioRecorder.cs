@@ -31,6 +31,8 @@ public sealed class WinMmAudioRecorder : IDisposable
     private readonly GCHandle[] _bufferPins = new GCHandle[BufferCount];
     private readonly GCHandle[] _headerPins = new GCHandle[BufferCount];
 
+    public event Action<byte[], int>? PcmChunkCaptured;
+
     public bool IsRecording
     {
         get { lock (_lock) return _recording; }
@@ -172,9 +174,16 @@ public sealed class WinMmAudioRecorder : IDisposable
             {
                 if (hdr.dwBytesRecorded > 0 && hdr.dwBytesRecorded <= _buffers[i].Length)
                 {
+                    int recorded = (int)hdr.dwBytesRecorded;
                     lock (_lock)
                     {
-                        _pcmStream?.Write(_buffers[i], 0, (int)hdr.dwBytesRecorded);
+                        _pcmStream?.Write(_buffers[i], 0, recorded);
+                    }
+                    if (PcmChunkCaptured is { } handler)
+                    {
+                        var copy = new byte[recorded];
+                        Buffer.BlockCopy(_buffers[i], 0, copy, 0, recorded);
+                        handler(copy, recorded);
                     }
                 }
 

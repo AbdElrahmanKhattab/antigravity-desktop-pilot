@@ -41,6 +41,9 @@ public partial class App : System.Windows.Application
     private TaskAnalyticsStore? _analytics;
     private WhisperNetVoiceProvider? _voice;
     private WinMmAudioRecorder? _recorder;
+    private readonly HandsFreeVoiceEngine _handsFreeEngine = new();
+    private WinMmAudioRecorder? _handsFreeRecorder;
+    private bool _handsFreeActive;
     private bool _isPttBusy;
     private volatile bool _turnActive;
     private Task? _activeTurnTask;
@@ -357,6 +360,7 @@ public partial class App : System.Windows.Application
 
         try
         {
+            StopHandsFreeVoiceAndWipe();
             _bridge.SetSessionAutoAllow(false);
             _acp.IsSensitiveMode = true;
             await _acp.ResetSessionAsync();
@@ -382,6 +386,7 @@ public partial class App : System.Windows.Application
 
     private async Task EndSensitiveSessionAsync()
     {
+        StopHandsFreeVoiceAndWipe();
         var sensitiveSessionId = _acp?.SessionId;
         _bridge?.EndSensitiveSessionAndClear();
         _hudFeed.SetSensitiveMode(false);
@@ -538,6 +543,7 @@ public partial class App : System.Windows.Application
         }
 
         _turnActive = true;
+        _handsFreeEngine.IsPilotBusy = true;
         var tcs = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         _activeTurnTask = tcs.Task;
 
@@ -679,6 +685,9 @@ public partial class App : System.Windows.Application
         {
             _activeTurnBuffer = null;
             _turnActive = false;
+            _handsFreeEngine.IsPilotBusy = false;
+            if (_handsFreeActive)
+                _handsFreeEngine.OpenFollowUpWindow(DateTimeOffset.UtcNow);
             tcs.TrySetResult();
         }
     }
@@ -788,6 +797,9 @@ public partial class App : System.Windows.Application
                 break;
             case SlashCommandKind.ToggleHud:
                 ToggleHudWindow();
+                break;
+            case SlashCommandKind.ToggleHandsFree:
+                ToggleHandsFreeVoice();
                 break;
             case SlashCommandKind.ClearOutput:
                 _pill.ClearStepChips();
@@ -963,8 +975,93 @@ public partial class App : System.Windows.Application
         return okCount == 5;
     }
 
+    private void ToggleHandsFreeVoice()
+    {
+        if (_pill is null) return;
+        if (_handsFreeActive)
+        {
+            StopHandsFreeVoiceAndWipe();
+            _pill.SetOutput("Hands-Free Continuous Voice: OFF (RAM audio buffers wiped).");
+            return;
+        }
+
+        if (_voice is null || !_voice.IsAvailable)
+        {
+            _pill.SetOutput("Local Whisper model not found under vendor/whisper-models/ggml-small-q5_1.bin.");
+            _pill.ShowModal(focusInput: false);
+            return;
+        }
+
+        if (!_handsFreeEngine.TryAcquireMicOwner("hands-free"))
+        {
+            _pill.SetOutput("Microphone is currently in use by Push-to-Talk.");
+            return;
+        }
+
+        try
+        {
+            _handsFreeEngine.StartListening();
+            _handsFreeRecorder ??= new WinMmAudioRecorder();
+            _handsFreeRecorder.PcmChunkCaptured -= OnHandsFreePcmChunk;
+            _handsFreeRecorder.PcmChunkCaptured += OnHandsFreePcmChunk;
+            _handsFreeRecorder.Start();
+            _handsFreeActive = true;
+            _pill.SetState("Hands-Free", "#22D3EE", readyForInput: true, isThinkingOrActing: false);
+            _pill.SetOutput("🎙 Hands-Free Continuous Voice: ON (0.4s pre-buffer, adaptive noise floor, barge-in, RAM-only). Type /handsfree or Ctrl+Alt+F12 to stop.");
+            SyncHudState(HudOrbState.Listen, "HANDS-FREE");
+        }
+        catch (Exception ex)
+        {
+            _handsFreeEngine.ReleaseMicOwner("hands-free");
+            _pill.SetOutput($"Hands-Free mic error: {ex.Message}");
+        }
+    }
+
+    private void OnHandsFreePcmChunk(byte[] chunk, int length)
+    {
+        if (!_handsFreeActive) return;
+        var res = _handsFreeEngine.ProcessPcmChunk(chunk.AsSpan(0, length), DateTimeOffset.UtcNow);
+        if (res.BargeInTriggered && _turnActive)
+        {
+            _ = _acp?.CancelAsync();
+            return;
+        }
+
+        if (res.UtteranceReady && res.WavStream is { } wav)
+        {
+            _ = Task.Run(async () =>
+            {
+                using (wav)
+                {
+                    if (_voice is null) return;
+                    var text = await _voice.TranscribeWavStreamAsync(wav);
+                    if (!string.IsNullOrWhiteSpace(text))
+                    {
+                        await Dispatcher.InvokeAsync(async () => await HandlePromptAsync(text));
+                    }
+                }
+            });
+        }
+    }
+
+    private void StopHandsFreeVoiceAndWipe()
+    {
+        _handsFreeActive = false;
+        if (_handsFreeRecorder is not null)
+        {
+            _handsFreeRecorder.PcmChunkCaptured -= OnHandsFreePcmChunk;
+            if (_handsFreeRecorder.IsRecording)
+            {
+                using var _ = _handsFreeRecorder.StopAndBuildWav();
+            }
+        }
+        _handsFreeEngine.WipeAllRamBuffers();
+        _handsFreeEngine.ReleaseMicOwner("hands-free");
+    }
+
     private async void TriggerEmergencyStop()
     {
+        StopHandsFreeVoiceAndWipe();
         if (_recorder?.IsRecording == true)
         {
             using var _ = _recorder.StopAndBuildWav();
@@ -991,10 +1088,13 @@ public partial class App : System.Windows.Application
         {
             await EndSensitiveSessionAsync();
         }
+        StopHandsFreeVoiceAndWipe();
         _hotkeys?.Dispose();
         _tray?.Dispose();
         _recorder?.Dispose();
+        _handsFreeRecorder?.Dispose();
         _voice?.Dispose();
+        _hudWindow?.Close();
         _overlay?.Close();
         _pill?.Close();
         if (_acp is not null) await _acp.DisposeAsync();
