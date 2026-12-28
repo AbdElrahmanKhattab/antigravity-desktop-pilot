@@ -4,8 +4,12 @@ Thanks for helping improve Antigravity Desktop Pilot! Follow this guide so pull 
 
 ## Development Workflow
 
-1. **Fork & clone** the repository.
-2. **Create a topic branch** from `main` (e.g., `git checkout -b feat/my-improvement` or `fix/focus-edge-case`).
+> **Using an AI coding agent?** See [`AGENTS.md`](AGENTS.md) for the exact workflow and engineering invariants AI assistants should follow in this repository.
+
+1. **Open a GitHub Issue first:** Use the [Bug Report](.github/ISSUE_TEMPLATE/bug_report.md) or [Feature Request](.github/ISSUE_TEMPLATE/feature_request.md) template, describe the change (including Sensitive Session / safety impact), and get it assigned before writing code.
+2. **Create a branch from `main`:**
+   - **Team Collaborators (Write access):** work on a topic branch directly in this repository (`feat/<short-name>`, `fix/<short-name>`, `docs/<short-name>`).
+   - **External Contributors:** fork this repository first, then create your topic branch in your fork.
 3. **Bootstrap local binaries & verify your environment:**
    ```powershell
    .\scripts\setup.ps1
@@ -13,14 +17,15 @@ Thanks for helping improve Antigravity Desktop Pilot! Follow this guide so pull 
    ```
 4. **Build and test locally** before pushing:
    ```powershell
-   dotnet build DesktopPilot.sln -c Release --nologo
+   dotnet build DesktopPilot.sln -c Release --nologo /warnaserror
    dotnet test DesktopPilot.sln -c Release --no-build --nologo
    ```
-5. **For desktop/MCP/UI changes**, also run the isolated end-to-end smoke test:
+5. **For desktop/MCP/UI/Overlay changes**, also run the isolated end-to-end smoke test:
    ```powershell
    .\src\DesktopPilot.App\bin\Release\net9.0-windows10.0.19041.0\DesktopPilot.App.exe --smoke-test | Out-Host
    ```
-6. **Open a Pull Request** against `main` using the PR template.
+6. **Open a Pull Request** against `main` using the PR template and link the Issue (e.g., `Fixes #12`).
+7. **Wait for CI & Code Owner review:** `CI / build-and-test` must pass 100% on `windows-latest` before the PR moves to `@AbdElrahmanKhattab` for review and merge approval.
 
 ## Engineering & Security Invariants
 

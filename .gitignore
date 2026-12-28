@@ -21,6 +21,8 @@ vendor/whisper-models/*
 # Local logs, secrets, and temporary artifacts
 *.log
 *.jsonl
+*.local.md
+MAINTAINER_PR_REVIEW.local.md
 .env
 .env.*
 *.tmp

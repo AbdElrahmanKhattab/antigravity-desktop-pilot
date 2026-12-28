@@ -235,6 +235,7 @@ For the full system diagram, process isolation model, complete file map, 12-tool
   - [Per-App Memory, Local Voice & Quota Analytics](docs/ARCHITECTURE_AND_GUIDE.md#8-per-app-learning-memory-local-voice--quota-analytics)
 - **[Pinned Runtime Binaries & SHA-256 Checksums (`vendor/README.md`)](vendor/README.md)**
 - **[Contribution & Pull Request Guide (`CONTRIBUTING.md`)](CONTRIBUTING.md)**
+- **[AI Agent Guide & Team Workflow (`AGENTS.md`)](AGENTS.md)**
 - **[MIT License (`LICENSE`)](LICENSE)**
 
 ---
