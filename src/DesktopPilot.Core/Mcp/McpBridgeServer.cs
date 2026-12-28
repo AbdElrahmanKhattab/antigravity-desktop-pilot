@@ -46,6 +46,8 @@ public sealed class McpBridgeServer : IAsyncDisposable
     private readonly TcpListener _listener;
     private readonly CancellationTokenSource _cts = new();
     private readonly Dictionary<string, (int X, int Y, int W, int H)> _lastElementBounds = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, (string Name, string Role)> _lastElementMeta = new(StringComparer.OrdinalIgnoreCase);
+    private int _elementCacheGeneration;
     private readonly HashSet<string> _sensitiveWindowIds = new(StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<string> _foregroundLeasedWindows = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, string> _checkedAppVersions = new(StringComparer.OrdinalIgnoreCase);
@@ -74,6 +76,28 @@ public sealed class McpBridgeServer : IAsyncDisposable
     public Action<long>? LaunchedWindowActivated { get; set; }
     public Func<long, (int X, int Y, int W, int H)?>? WindowRectResolver { get; set; }
     public Func<byte[], ScopeRect, ScopeRect, byte[]?>? SensitiveImageCropper { get; set; }
+    public Func<int, int, (string Name, string ControlType)?>? ElementFromPointResolver { get; set; }
+    public Func<long, byte[]?>? FrameThumbnailCapturer { get; set; }
+
+    public int ElementCacheGeneration
+    {
+        get { lock (_stateLock) return _elementCacheGeneration; }
+    }
+
+    public int CachedElementCount
+    {
+        get { lock (_stateLock) return _lastElementBounds.Count; }
+    }
+
+    public void InvalidateElementCache()
+    {
+        lock (_stateLock)
+        {
+            _lastElementBounds.Clear();
+            _lastElementMeta.Clear();
+            _elementCacheGeneration++;
+        }
+    }
 
     public McpBridgeServer(
         IMcpBackend backend,
@@ -564,6 +588,13 @@ public sealed class McpBridgeServer : IAsyncDisposable
                 lock (_stateLock) _imagesUsedThisTurn++;
             }
 
+            if (tname.Equals("act", StringComparison.OrdinalIgnoreCase) &&
+                CheckActOcclusion(targs, out var occlusionError))
+            {
+                _audit.Log("mcp_occlusion_blocked", new JsonObject { ["reason"] = occlusionError });
+                return ErrorResp(idNode, -32012, occlusionError);
+            }
+
             EmitOverlayForTool(tname, targs);
 
             _audit.Log("mcp_tool_call", new JsonObject { ["tool"] = tname, ["args"] = targs?.DeepClone() });
@@ -599,6 +630,7 @@ public sealed class McpBridgeServer : IAsyncDisposable
                 }
                 else
                 {
+                    InvalidateElementCache();
                     CompactToolResponse(tname, resp);
                 }
             }
@@ -1164,6 +1196,47 @@ public sealed class McpBridgeServer : IAsyncDisposable
         });
     }
 
+    private bool CheckActOcclusion(JsonObject? targs, out string error)
+    {
+        error = "";
+        if (ElementFromPointResolver is null || targs is null) return false;
+        if (targs["steps"] is not JsonArray steps) return false;
+
+        foreach (var item in steps)
+        {
+            if (item is not JsonObject step) continue;
+            var kind = step["kind"]?.GetValue<string?>()?.ToLowerInvariant() ?? "";
+            if (kind is not ("click" or "double_click" or "right_click")) continue;
+
+            var target = step["target"]?.ToJsonString()?.Trim('"') ?? "";
+            if (string.IsNullOrWhiteSpace(target)) continue;
+
+            (int X, int Y, int W, int H) rect;
+            (string Name, string Role) meta;
+            bool hasBounds;
+            bool hasMeta;
+            lock (_stateLock)
+            {
+                hasBounds = _lastElementBounds.TryGetValue(target, out rect);
+                hasMeta = _lastElementMeta.TryGetValue(target, out meta);
+            }
+
+            if (!hasBounds || !hasMeta || rect.W <= 0 || rect.H <= 0) continue;
+
+            int cx = rect.X + (rect.W / 2);
+            int cy = rect.Y + (rect.H / 2);
+            var hit = ElementFromPointResolver(cx, cy);
+            if (hit is not { } actual) continue;
+
+            if (!ViewportGuard.IsOcclusionMatch(meta.Name, meta.Role, actual.Name, actual.ControlType))
+            {
+                error = $"Target '{meta.Name}' ({meta.Role}) at ({cx},{cy}) is occluded by '{actual.Name}' ({actual.ControlType}). Scroll it cleanly into view and call look again.";
+                return true;
+            }
+        }
+        return false;
+    }
+
     private void CacheElementBounds(JsonObject resp)
     {
         var sc = resp["result"]?["structuredContent"] as JsonObject;
@@ -1172,31 +1245,100 @@ public sealed class McpBridgeServer : IAsyncDisposable
         lock (_stateLock)
         {
             _lastElementBounds.Clear();
+            _lastElementMeta.Clear();
+            _elementCacheGeneration++;
+
+            PixelRect windowRect = default;
             if (TryGetLong(sc["hwnd"]) is long winHwnd && winHwnd > 0 && TryParseBounds(sc["frame"], out var winRect))
             {
                 _lastElementBounds[$"hwnd:{winHwnd}"] = winRect;
+                windowRect = PixelRect.FromBounds(winRect.X, winRect.Y, winRect.W, winRect.H);
             }
 
             if (sc["elements"] is not JsonArray elems) return;
+
+            // Detect DocumentControl viewport so scrolled-under web links overlapping
+            // browser chrome (tabs / address bar / bookmarks bar) are excluded from the click cache.
+            PixelRect documentRect = default;
+            var documentIndices = new HashSet<int>();
+            foreach (var el in elems)
+            {
+                if (el is not JsonObject obj) continue;
+                var role = obj["role"]?.GetValue<string?>() ?? "";
+                if (role.Equals("document", StringComparison.OrdinalIgnoreCase) ||
+                    role.Equals("documentcontrol", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (TryParseBounds(obj["bounds"], out var dRect))
+                    {
+                        documentRect = PixelRect.FromBounds(dRect.X, dRect.Y, dRect.W, dRect.H);
+                        if (obj["index"]?.GetValue<int?>() is int dIdx)
+                            documentIndices.Add(dIdx);
+                    }
+                }
+            }
+
+            if (documentIndices.Count > 0)
+            {
+                bool added;
+                do
+                {
+                    added = false;
+                    foreach (var el in elems)
+                    {
+                        if (el is not JsonObject obj) continue;
+                        if (obj["index"]?.GetValue<int?>() is int idx &&
+                            obj["parent"]?.GetValue<int?>() is int pIdx &&
+                            documentIndices.Contains(pIdx) &&
+                            documentIndices.Add(idx))
+                        {
+                            added = true;
+                        }
+                    }
+                } while (added);
+            }
+
+            var viewport = !documentRect.IsEmpty
+                ? ViewportGuard.Intersect(windowRect.IsEmpty ? documentRect : windowRect, documentRect)
+                : default;
+
             foreach (var el in elems)
             {
                 if (el is not JsonObject obj) continue;
                 if (!TryParseBounds(obj["bounds"], out var rect)) continue;
+
+                int? idxNum = obj["index"]?.GetValue<int?>();
+                if (!viewport.IsEmpty && idxNum.HasValue && documentIndices.Contains(idxNum.Value))
+                {
+                    var elRect = PixelRect.FromBounds(rect.X, rect.Y, rect.W, rect.H);
+                    if (!ViewportGuard.IsElementVisibleInViewport(elRect, viewport))
+                        continue;
+                }
+
+                var role = obj["role"]?.GetValue<string?>() ?? "";
+                var name = obj["name"]?.GetValue<string?>() ?? "";
+                var meta = (name, role);
 
                 var idx = obj["index"]?.ToJsonString();
                 if (!string.IsNullOrWhiteSpace(idx))
                 {
                     _lastElementBounds[$"[{idx}]"] = rect;
                     _lastElementBounds[idx] = rect;
+                    _lastElementMeta[$"[{idx}]"] = meta;
+                    _lastElementMeta[idx] = meta;
                 }
 
-                var name = obj["name"]?.GetValue<string?>();
                 if (!string.IsNullOrWhiteSpace(name))
+                {
                     _lastElementBounds.TryAdd(name, rect);
+                    _lastElementMeta.TryAdd(name, meta);
+                }
 
                 var autoId = obj["automationId"]?.GetValue<string?>();
                 if (!string.IsNullOrWhiteSpace(autoId))
+                {
                     _lastElementBounds.TryAdd(autoId, rect);
+                    _lastElementMeta.TryAdd(autoId, meta);
+                }
             }
         }
     }
@@ -1353,6 +1495,7 @@ public sealed class McpBridgeServer : IAsyncDisposable
 
         _audit.Log("mcp_tool_call", new JsonObject { ["tool"] = "key_burst", ["hwnd"] = hwnd, ["count"] = keys.Count, ["delay_ms"] = delayMs });
         var res = await _keyBurstInjector.SendBurstAsync(hwnd, keys, delayMs, () => IsStopped, ct);
+        InvalidateElementCache();
         if (!string.IsNullOrWhiteSpace(res.Error))
             return ErrorResp(idNode, -32003, res.Error);
 
@@ -1388,6 +1531,9 @@ public sealed class McpBridgeServer : IAsyncDisposable
         string lastText = "";
         string? prevNormalized = null;
         int unchangedCount = 0;
+        var frameStuck = new FrameStuckDetector(diffThreshold: 1.5, stuckAfterCount: 2);
+        if (FrameThumbnailCapturer is not null && FrameThumbnailCapturer(hwnd) is { Length: FrameStuckDetector.FrameLength } baselineThumb)
+            frameStuck.RecordAction(baselineThumb);
 
         while (rounds < maxRounds && sw.Elapsed.TotalSeconds < maxSeconds && !ct.IsCancellationRequested)
         {
@@ -1399,6 +1545,7 @@ public sealed class McpBridgeServer : IAsyncDisposable
 
             rounds++;
             var burst = await _keyBurstInjector.SendBurstAsync(hwnd, keys, delayMs, () => IsStopped, ct);
+            InvalidateElementCache();
             totalKeys += burst.KeysSent;
             if (burst.AbortedByStop)
             {
@@ -1438,7 +1585,18 @@ public sealed class McpBridgeServer : IAsyncDisposable
             }
 
             var norm = Regex.Replace(lastText, @"\s+", " ").Trim();
-            if (prevNormalized is not null && string.Equals(norm, prevNormalized, StringComparison.Ordinal))
+            bool uiaChanged = prevNormalized is not null && !string.Equals(norm, prevNormalized, StringComparison.Ordinal);
+
+            if (FrameThumbnailCapturer is not null && FrameThumbnailCapturer(hwnd) is { Length: FrameStuckDetector.FrameLength } postThumb)
+            {
+                if (frameStuck.RecordAction(postThumb, uiaChanged))
+                {
+                    status = "stalled_no_pixel_change";
+                    break;
+                }
+            }
+
+            if (prevNormalized is not null && !uiaChanged)
             {
                 unchangedCount++;
                 if (unchangedCount >= 2)
