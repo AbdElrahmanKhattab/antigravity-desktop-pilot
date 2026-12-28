@@ -1001,20 +1001,20 @@ public sealed class McpBridgeServer : IAsyncDisposable
             catch { }
         }
 
-        if (WindowRectResolver?.Invoke(hwnd) is { W: > 0, H: > 0 } rect)
-        {
-            var app = targs?["app"]?.GetValue<string?>() ?? "app";
-            OverlayIntentRaised?.Invoke(new OverlayIntent(
-                $"Opened {app}",
-                rect.X,
-                rect.Y,
-                rect.W,
-                rect.H,
-                ControlType: null,
-                StepNumber: NextTurnStep(),
-                Verb: "open",
-                Mood: CursorMood.Acting));
-        }
+            if (WindowRectResolver?.Invoke(hwnd) is { W: > 0, H: > 0 } rect)
+            {
+                var app = targs?["app"]?.GetValue<string?>() ?? "app";
+                SafeRaiseOverlayIntent(new OverlayIntent(
+                    $"Opened {app}",
+                    rect.X,
+                    rect.Y,
+                    rect.W,
+                    rect.H,
+                    ControlType: null,
+                    StepNumber: NextTurnStep(),
+                    Verb: "open",
+                    Mood: CursorMood.Acting));
+            }
     }
 
     private void CheckAppVersionStaleness(JsonObject resp)
@@ -1402,6 +1402,18 @@ public sealed class McpBridgeServer : IAsyncDisposable
         }
     }
 
+    private void SafeRaiseOverlayIntent(OverlayIntent intent)
+    {
+        try
+        {
+            OverlayIntentRaised?.Invoke(intent);
+        }
+        catch (Exception ex)
+        {
+            DiagnosticErrorLogger.Shared.Log("McpBridgeServer.OverlayIntentRaised", ex);
+        }
+    }
+
     private void EmitOverlayForTool(string tname, JsonObject? args)
     {
         if (tname.Equals("look", StringComparison.OrdinalIgnoreCase))
@@ -1411,7 +1423,7 @@ public sealed class McpBridgeServer : IAsyncDisposable
                 WindowRectResolver?.Invoke(lhwnd) is { W: > 0, H: > 0 } lrect)
             {
                 int step = NextTurnStep();
-                OverlayIntentRaised?.Invoke(new OverlayIntent(
+                SafeRaiseOverlayIntent(new OverlayIntent(
                     "vision scan",
                     lrect.X,
                     lrect.Y,
@@ -1432,7 +1444,7 @@ public sealed class McpBridgeServer : IAsyncDisposable
             {
                 var action = args?["action"]?.GetValue<string?>() ?? "manage";
                 int step = NextTurnStep();
-                OverlayIntentRaised?.Invoke(new OverlayIntent(
+                SafeRaiseOverlayIntent(new OverlayIntent(
                     $"Window {action}",
                     wrect.X,
                     wrect.Y,
@@ -1486,7 +1498,7 @@ public sealed class McpBridgeServer : IAsyncDisposable
         {
             int step = NextTurnStep();
             var mood = _sensitiveState?.IsActive == true ? CursorMood.Sensitive : CursorMood.Acting;
-            OverlayIntentRaised?.Invoke(new OverlayIntent(
+            SafeRaiseOverlayIntent(new OverlayIntent(
                 label,
                 rect.X,
                 rect.Y,

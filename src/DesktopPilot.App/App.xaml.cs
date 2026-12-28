@@ -29,6 +29,7 @@ public partial class App : System.Windows.Application
     private ToastNotifier? _toast;
     private MemoryViewerWindow? _memoryViewer;
     private HudWindow? _hudWindow;
+    private volatile bool _isHudOpen;
     private readonly HudSessionFeed _hudFeed = new();
     private HotkeyManager? _hotkeys;
     private AuditLogger? _audit;
@@ -57,11 +58,22 @@ public partial class App : System.Windows.Application
         base.OnStartup(e);
         DispatcherUnhandledException += (_, exArgs) =>
         {
+            var summary = DiagnosticErrorLogger.Shared.Log("AppDispatcher", exArgs.Exception);
             _audit?.Log("ui_unhandled_exception", new System.Text.Json.Nodes.JsonObject { ["error"] = exArgs.Exception.Message });
             _pill?.SetState("Error", "#EF4444", readyForInput: true, isThinkingOrActing: false);
-            _pill?.SetOutput($"UI error: {exArgs.Exception.Message}");
+            _pill?.SetOutput($"UI error: {summary}\nLog: {DiagnosticErrorLogger.Shared.CurrentLogFilePath}");
             _pill?.ShowModal(focusInput: false);
             exArgs.Handled = true;
+        };
+        AppDomain.CurrentDomain.UnhandledException += (_, exArgs) =>
+        {
+            if (exArgs.ExceptionObject is Exception ex)
+                DiagnosticErrorLogger.Shared.Log("AppDomainUnhandled", ex);
+        };
+        TaskScheduler.UnobservedTaskException += (_, exArgs) =>
+        {
+            DiagnosticErrorLogger.Shared.Log("UnobservedTask", exArgs.Exception);
+            exArgs.SetObserved();
         };
 
         if (e.Args.Contains("--doctor"))
@@ -267,8 +279,8 @@ public partial class App : System.Windows.Application
                 _pill.SetFooter($"MCP: Ready ({count} tools) | Visual: {(_policy.AllowGuardedVisualFallback ? "ON" : "OFF")} | Toggle: {_hotkeys.ActiveToggleHotkey} | PTT: {_hotkeys.ActivePttHotkey} | E-Stop: {_hotkeys.ActiveStopHotkey}");
             };
             _bridge.ConfirmWithLeaseAsync = (_, reason, canLease) =>
-                _hudWindow is { IsLoaded: true, IsVisible: true }
-                    ? _hudWindow.RequestApprovalDecisionAsync(reason, canLease, _sensitiveState?.IsActive == true)
+                _isHudOpen && _hudWindow is { } hud
+                    ? hud.RequestApprovalDecisionAsync(reason, canLease, _sensitiveState?.IsActive == true)
                     : _pill.RequestApprovalDecisionAsync(reason, canLease);
             _bridge.Start();
 
@@ -688,12 +700,18 @@ public partial class App : System.Windows.Application
         }
         catch (Exception ex)
         {
+            var summary = DiagnosticErrorLogger.Shared.Log("HandlePromptAsync", ex);
+            _overlay.SetDoubleEscWatch(false);
+            _overlay.HideTopStatus();
             _overlay.ClearIntent();
             _pill.ClearThought();
             _pill.SetBusyMode(false);
             _pill.SetState("Error", "#EF4444", readyForInput: true, isThinkingOrActing: false);
-            _pill.SetOutput(ex.Message);
+            _pill.SetOutput($"{ex.Message}\n\n[Diagnostic Log: {DiagnosticErrorLogger.Shared.CurrentLogFilePath}]");
             _pill.ShowModal(focusInput: false);
+            _hudFeed.AddTranscript("ERROR", summary);
+            _hudWindow?.SetCornerAutoShrink(false);
+            SyncHudState(HudOrbState.Error, "ERROR");
         }
         finally
         {
@@ -821,6 +839,16 @@ public partial class App : System.Windows.Application
             case SlashCommandKind.ToggleHandsFree:
                 ToggleHandsFreeVoice();
                 break;
+            case SlashCommandKind.OpenLogs:
+                try
+                {
+                    Directory.CreateDirectory(DiagnosticErrorLogger.Shared.LogDirectory);
+                    Process.Start(new ProcessStartInfo("explorer.exe", DiagnosticErrorLogger.Shared.LogDirectory) { UseShellExecute = true });
+                }
+                catch { }
+                _pill.SetOutput($"Logs folder: {DiagnosticErrorLogger.Shared.LogDirectory}\nError log: {DiagnosticErrorLogger.Shared.CurrentLogFilePath}\nErrors this run: {DiagnosticErrorLogger.Shared.ErrorCount}\nLast error: {DiagnosticErrorLogger.Shared.LastErrorSummary ?? "None"}");
+                _pill.ShowModal(focusInput: false);
+                break;
             case SlashCommandKind.ClearOutput:
                 _pill.ClearStepChips();
                 _pill.ClearThought();
@@ -852,7 +880,11 @@ public partial class App : System.Windows.Application
             }
 
             _hudWindow = new HudWindow();
-            _hudWindow.HudActiveChanged += active => _pill?.SetHudDockMode(active);
+            _hudWindow.HudActiveChanged += active =>
+            {
+                _isHudOpen = active;
+                _pill?.SetHudDockMode(active);
+            };
             _hudWindow.PromptSubmitted += HandlePromptAsync;
             _hudWindow.ModelChanged += async modelId =>
             {
@@ -896,9 +928,11 @@ public partial class App : System.Windows.Application
             };
             _hudWindow.Closed += (_, _) =>
             {
+                _isHudOpen = false;
                 _hudWindow = null;
                 _pill?.SetHudDockMode(false);
             };
+            _isHudOpen = true;
             _hudWindow.Show();
             _pill?.SetHudDockMode(true);
             SyncHudState(HudOrbState.Idle, _sensitiveState?.IsActive == true ? "SENSITIVE STANDBY" : "STANDBY");
@@ -912,56 +946,63 @@ public partial class App : System.Windows.Application
 
     private void SyncHudState(HudOrbState state, string statusLabel, AccountUsageSnapshot? quotaSnap = null)
     {
-        if (_hudWindow is not { IsLoaded: true }) return;
-        bool sensitive = _sensitiveState?.IsActive == true;
-        var snap = OrbStateMapper.BuildSnapshot(state, sensitive, _prefs.HudAccentHex);
-
-        var transcript = _hudFeed.GetTranscript()
-            .Select(t => new { role = t.Role, text = t.Text })
-            .ToArray();
-        var actions = _hudFeed.GetActions()
-            .Take(25)
-            .Select(a => new { tool = a.ToolName, summary = a.Summary, time = a.TimestampUtc.ToLocalTime().ToString("HH:mm:ss") })
-            .ToArray();
-
-        double? q5h = null;
-        double? qWk = null;
-        if (quotaSnap is not null)
+        if (!_isHudOpen || _hudWindow is not { } hud) return;
+        try
         {
-            var geminiGroup = quotaSnap.Groups.FirstOrDefault(g => g.Name.Contains("gemini", StringComparison.OrdinalIgnoreCase))
-                              ?? quotaSnap.Groups.FirstOrDefault();
-            if (geminiGroup is not null)
+            bool sensitive = _sensitiveState?.IsActive == true;
+            var snap = OrbStateMapper.BuildSnapshot(state, sensitive, _prefs.HudAccentHex);
+
+            var transcript = _hudFeed.GetTranscript()
+                .Select(t => new { role = t.Role, text = t.Text })
+                .ToArray();
+            var actions = _hudFeed.GetActions()
+                .Take(25)
+                .Select(a => new { tool = a.ToolName, summary = a.Summary, time = a.TimestampUtc.ToLocalTime().ToString("HH:mm:ss") })
+                .ToArray();
+
+            double? q5h = null;
+            double? qWk = null;
+            if (quotaSnap is not null)
             {
-                var b5 = geminiGroup.Buckets.FirstOrDefault(b => b.Window.Contains("5", StringComparison.OrdinalIgnoreCase) || b.Name.Contains("5", StringComparison.OrdinalIgnoreCase));
-                var bWk = geminiGroup.Buckets.FirstOrDefault(b => b.Window.Contains("week", StringComparison.OrdinalIgnoreCase) || b.Name.Contains("week", StringComparison.OrdinalIgnoreCase));
-                if (b5 is not null) q5h = b5.RemainingFraction * 100.0;
-                if (bWk is not null) qWk = bWk.RemainingFraction * 100.0;
+                var geminiGroup = quotaSnap.Groups.FirstOrDefault(g => g.Name.Contains("gemini", StringComparison.OrdinalIgnoreCase))
+                                  ?? quotaSnap.Groups.FirstOrDefault();
+                if (geminiGroup is not null)
+                {
+                    var b5 = geminiGroup.Buckets.FirstOrDefault(b => b.Window.Contains("5", StringComparison.OrdinalIgnoreCase) || b.Name.Contains("5", StringComparison.OrdinalIgnoreCase));
+                    var bWk = geminiGroup.Buckets.FirstOrDefault(b => b.Window.Contains("week", StringComparison.OrdinalIgnoreCase) || b.Name.Contains("week", StringComparison.OrdinalIgnoreCase));
+                    if (b5 is not null) q5h = b5.RemainingFraction * 100.0;
+                    if (bWk is not null) qWk = bWk.RemainingFraction * 100.0;
+                }
             }
-        }
 
-        _hudWindow.PushState(new
+            hud.PushState(new
+            {
+                orbState = state.ToString().ToLowerInvariant(),
+                accentHex = snap.AccentHex,
+                statusLabel = string.IsNullOrWhiteSpace(statusLabel) ? snap.StatusLabel : statusLabel,
+                sensitive,
+                autoAllow = _bridge?.SessionAutoAllow == true,
+                visualFallback = _policy?.AllowGuardedVisualFallback == true,
+                bringToFront = _bridge?.BringLaunchedAppsToFront == true,
+                adhdMode = _prefs.AdhdModeEnabled,
+                handsFree = _handsFreeActive,
+                recording = _recorder?.IsRecording == true,
+                liveThought = _hudFeed.LiveThought,
+                voiceTranscript = _hudFeed.LiveVoiceTranscript,
+                model = _acp?.ActiveModel ?? _prefs.SelectedModel,
+                mcpTools = _mcpToolCount > 0 ? _mcpToolCount : 12,
+                tokens = _quota?.SessionTotalTokens ?? 0,
+                health = _quota?.GetContextHealth(_prefs.SessionTokenWarningThreshold) ?? "Healthy",
+                q5h,
+                qWk,
+                transcript,
+                actions
+            });
+        }
+        catch (Exception ex)
         {
-            orbState = state.ToString().ToLowerInvariant(),
-            accentHex = snap.AccentHex,
-            statusLabel = string.IsNullOrWhiteSpace(statusLabel) ? snap.StatusLabel : statusLabel,
-            sensitive,
-            autoAllow = _bridge?.SessionAutoAllow == true,
-            visualFallback = _policy?.AllowGuardedVisualFallback == true,
-            bringToFront = _bridge?.BringLaunchedAppsToFront == true,
-            adhdMode = _prefs.AdhdModeEnabled,
-            handsFree = _handsFreeActive,
-            recording = _recorder?.IsRecording == true,
-            liveThought = _hudFeed.LiveThought,
-            voiceTranscript = _hudFeed.LiveVoiceTranscript,
-            model = _acp?.ActiveModel ?? _prefs.SelectedModel,
-            mcpTools = _mcpToolCount > 0 ? _mcpToolCount : 12,
-            tokens = _quota?.SessionTotalTokens ?? 0,
-            health = _quota?.GetContextHealth(_prefs.SessionTokenWarningThreshold) ?? "Healthy",
-            q5h,
-            qWk,
-            transcript,
-            actions
-        });
+            DiagnosticErrorLogger.Shared.Log("SyncHudState", ex);
+        }
     }
 
     private async Task<bool> RunDoctorAsync()

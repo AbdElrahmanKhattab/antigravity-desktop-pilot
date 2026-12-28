@@ -214,7 +214,7 @@ public partial class HudWindow : Window
     public void PushState(object statePayload)
     {
         var json = JsonSerializer.Serialize(statePayload);
-        Dispatcher.Invoke(() => PushStateJson(json));
+        Dispatcher.BeginInvoke(() => PushStateJson(json));
     }
 
     private void PushStateJson(string json)
@@ -235,7 +235,7 @@ public partial class HudWindow : Window
 
     public void SetCornerAutoShrink(bool compact)
     {
-        Dispatcher.Invoke(() =>
+        Dispatcher.BeginInvoke(() =>
         {
             if (!IsVisible) return;
             if (compact && !_isCompactCorner)

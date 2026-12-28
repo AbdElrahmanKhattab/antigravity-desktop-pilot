@@ -294,46 +294,77 @@ public sealed class AcpSessionClient : IAsyncDisposable
     {
         while (!ct.IsCancellationRequested)
         {
-            var line = await reader.ReadLineAsync(ct);
+            string? line;
+            try
+            {
+                line = await reader.ReadLineAsync(ct);
+            }
+            catch (OperationCanceledException) { break; }
+            catch (Exception ex)
+            {
+                Audit.DiagnosticErrorLogger.Shared.Log("AcpReadLoop.ReadLine", ex);
+                break;
+            }
+
             if (line is null) break;
             if (string.IsNullOrWhiteSpace(line)) continue;
 
-            var msg = JsonNode.Parse(line) as JsonObject;
-            if (msg is null) continue;
-
-            if (msg["method"] is null && msg["id"] is JsonValue idVal && idVal.TryGetValue<long>(out var rid))
+            try
             {
-                if (_pending.TryRemove(rid, out var tcs))
-                    tcs.TrySetResult(msg);
-                continue;
-            }
+                var msg = JsonNode.Parse(line) as JsonObject;
+                if (msg is null) continue;
 
-            if (msg["method"] is not null && msg["id"] is not null)
-            {
-                _ = HandleServerRequestAsync(msg);
-                continue;
-            }
+                if (msg["method"] is null && msg["id"] is JsonValue idVal && idVal.TryGetValue<long>(out var rid))
+                {
+                    if (_pending.TryRemove(rid, out var tcs))
+                        tcs.TrySetResult(msg);
+                    continue;
+                }
 
-            if (msg["method"]?.GetValue<string>() == "session/update")
-            {
-                var upd = msg["params"]?["update"] as JsonObject;
-                var kind = upd?["sessionUpdate"]?.GetValue<string?>();
-                if (kind == "agent_message_chunk")
+                if (msg["method"] is not null && msg["id"] is not null)
                 {
-                    var text = upd?["content"]?["text"]?.GetValue<string?>();
-                    if (!string.IsNullOrEmpty(text)) TextChunkReceived?.Invoke(text);
+                    _ = HandleServerRequestAsync(msg);
+                    continue;
                 }
-                else if (kind == "agent_thought_chunk")
+
+                if (msg["method"]?.GetValue<string>() == "session/update")
                 {
-                    var text = upd?["content"]?["text"]?.GetValue<string?>();
-                    if (!string.IsNullOrEmpty(text)) ThoughtChunkReceived?.Invoke(text);
-                }
-                else if (kind == "tool_call")
-                {
-                    var title = upd?["title"]?.GetValue<string?>();
-                    if (!string.IsNullOrEmpty(title)) ToolCallReceived?.Invoke(title);
+                    var upd = msg["params"]?["update"] as JsonObject;
+                    var kind = upd?["sessionUpdate"]?.GetValue<string?>();
+                    if (kind == "agent_message_chunk")
+                    {
+                        var text = upd?["content"]?["text"]?.GetValue<string?>();
+                        if (!string.IsNullOrEmpty(text)) SafeInvoke(TextChunkReceived, text, "TextChunkReceived");
+                    }
+                    else if (kind == "agent_thought_chunk")
+                    {
+                        var text = upd?["content"]?["text"]?.GetValue<string?>();
+                        if (!string.IsNullOrEmpty(text)) SafeInvoke(ThoughtChunkReceived, text, "ThoughtChunkReceived");
+                    }
+                    else if (kind == "tool_call")
+                    {
+                        var title = upd?["title"]?.GetValue<string?>();
+                        if (!string.IsNullOrEmpty(title)) SafeInvoke(ToolCallReceived, title, "ToolCallReceived");
+                    }
                 }
             }
+            catch (Exception ex)
+            {
+                Audit.DiagnosticErrorLogger.Shared.Log("AcpReadLoop.Dispatch", ex);
+            }
+        }
+    }
+
+    private static void SafeInvoke(Action<string>? handler, string payload, string eventName)
+    {
+        if (handler is null) return;
+        try
+        {
+            handler(payload);
+        }
+        catch (Exception ex)
+        {
+            Audit.DiagnosticErrorLogger.Shared.Log($"AcpEvent.{eventName}", ex);
         }
     }
 

@@ -13,6 +13,7 @@ public enum SlashCommandKind
     ToggleAutoAllow,
     ToggleHud,
     ToggleHandsFree,
+    OpenLogs,
     ClearOutput
 }
 
@@ -29,6 +30,7 @@ public static class SlashCommandRouter
         "  /focus      — Toggle Bring Launched Apps to Front (ON/OFF)\n" +
         "  /hud        — Toggle optional Full-Page Neural Orb HUD\n" +
         "  /handsfree  — Toggle Hands-Free Continuous Voice Mode (RAM-only)\n" +
+        "  /logs       — Open diagnostic error & audit logs folder\n" +
         "  /clear      — Clear output, on-screen text, and ghost cursor\n" +
         "  /help       — Show this help\n\n" +
         "Global Hotkeys:\n" +
@@ -56,6 +58,7 @@ public static class SlashCommandRouter
             "/auto" or "/autoallow" or "/allow-session" => SlashCommandKind.ToggleAutoAllow,
             "/hud" or "/orb" => SlashCommandKind.ToggleHud,
             "/handsfree" or "/hf" => SlashCommandKind.ToggleHandsFree,
+            "/logs" or "/errors" => SlashCommandKind.OpenLogs,
             "/clear" or "/cls" => SlashCommandKind.ClearOutput,
             _ => SlashCommandKind.None
         };
