@@ -13,7 +13,17 @@ using DesktopPilot.Core.Safety;
 
 namespace DesktopPilot.Core.Mcp;
 
-public sealed record OverlayIntent(string Label, int X, int Y, int Width, int Height);
+public sealed record OverlayIntent(
+    string Label,
+    int X,
+    int Y,
+    int Width,
+    int Height,
+    string? ControlType = null,
+    int StepNumber = 0,
+    string Verb = "",
+    CursorMood Mood = CursorMood.Acting,
+    string? LiveTypedText = null);
 
 public interface IMcpBackend
 {
@@ -54,6 +64,7 @@ public sealed class McpBridgeServer : IAsyncDisposable
     private readonly object _stateLock = new();
     private Task? _acceptTask;
     private int _imagesUsedThisTurn;
+    private int _turnStepNumber;
     private string? _lastCallKey;
     private int _consecutiveSameCalls;
 
@@ -148,6 +159,7 @@ public sealed class McpBridgeServer : IAsyncDisposable
         lock (_stateLock)
         {
             _imagesUsedThisTurn = 0;
+            _turnStepNumber = 0;
             _lastCallKey = null;
             _consecutiveSameCalls = 0;
             _foregroundLeasedWindows.Clear();
@@ -1373,15 +1385,53 @@ public sealed class McpBridgeServer : IAsyncDisposable
         return false;
     }
 
+    private int NextTurnStep()
+    {
+        lock (_stateLock)
+        {
+            return ++_turnStepNumber;
+        }
+    }
+
     private void EmitOverlayForTool(string tname, JsonObject? args)
     {
+        if (tname.Equals("look", StringComparison.OrdinalIgnoreCase))
+        {
+            if (RequestsImageOutput(args) &&
+                TryGetWindowHwnd(args) is long lhwnd &&
+                WindowRectResolver?.Invoke(lhwnd) is { W: > 0, H: > 0 } lrect)
+            {
+                int step = NextTurnStep();
+                OverlayIntentRaised?.Invoke(new OverlayIntent(
+                    "vision scan",
+                    lrect.X,
+                    lrect.Y,
+                    lrect.W,
+                    lrect.H,
+                    ControlType: null,
+                    StepNumber: step,
+                    Verb: "vision",
+                    Mood: CursorMood.Vision));
+            }
+            return;
+        }
+
         if (tname.Equals("window", StringComparison.OrdinalIgnoreCase))
         {
             if (TryGetWindowHwnd(args) is long whwnd &&
                 WindowRectResolver?.Invoke(whwnd) is { W: > 0, H: > 0 } wrect)
             {
                 var action = args?["action"]?.GetValue<string?>() ?? "manage";
-                OverlayIntentRaised?.Invoke(new OverlayIntent($"Window {action}", wrect.X, wrect.Y, wrect.W, wrect.H));
+                int step = NextTurnStep();
+                OverlayIntentRaised?.Invoke(new OverlayIntent(
+                    $"Window {action}",
+                    wrect.X,
+                    wrect.Y,
+                    wrect.W,
+                    wrect.H,
+                    StepNumber: step,
+                    Verb: action,
+                    Mood: CursorMood.Acting));
             }
             return;
         }
@@ -1389,23 +1439,55 @@ public sealed class McpBridgeServer : IAsyncDisposable
 
         var steps = args?["steps"] as JsonArray;
         var first = steps?.FirstOrDefault() as JsonObject;
-        var kind = first?["kind"]?.GetValue<string?>() ?? first?["action"]?.GetValue<string?>() ?? "Acting";
+        var kind = first?["kind"]?.GetValue<string?>() ?? first?["action"]?.GetValue<string?>() ?? "act";
         var target = first?["target"]?.ToJsonString()?.Trim('"') ?? "";
+        var typedText = first?["text"]?.GetValue<string?>();
 
-        var label = kind;
-        if (first?["text"]?.GetValue<string?>() is string txt && txt.Length > 0)
+        string verb = kind.ToLowerInvariant() switch
         {
-            var shortTxt = txt.Length > 22 ? txt[..22] + "…" : txt;
-            label = $"{kind} \"{shortTxt}\"";
-        }
-        else if (!string.IsNullOrWhiteSpace(target))
+            "typetext" or "type" => "type",
+            "double_click" => "double-click",
+            "right_click" => "right-click",
+            _ => kind
+        };
+
+        string? controlType = null;
+        string? cachedName = null;
+        if (!string.IsNullOrWhiteSpace(target))
         {
-            label = $"{kind} {target}";
+            lock (_stateLock)
+            {
+                if (_lastElementMeta.TryGetValue(target, out var meta))
+                {
+                    cachedName = meta.Name;
+                    controlType = meta.Role;
+                }
+            }
         }
+
+        var label = !string.IsNullOrWhiteSpace(typedText)
+            ? (typedText.Length > 28 ? typedText[..28] + "…" : typedText)
+            : !string.IsNullOrWhiteSpace(cachedName)
+                ? (cachedName.Length > 28 ? cachedName[..28] + "…" : cachedName)
+                : !string.IsNullOrWhiteSpace(target)
+                    ? target
+                    : verb;
 
         if (TryResolveActRect(args, first, target, out var rect) && rect.W > 0 && rect.H > 0)
         {
-            OverlayIntentRaised?.Invoke(new OverlayIntent(label, rect.X, rect.Y, rect.W, rect.H));
+            int step = NextTurnStep();
+            var mood = _sensitiveState?.IsActive == true ? CursorMood.Sensitive : CursorMood.Acting;
+            OverlayIntentRaised?.Invoke(new OverlayIntent(
+                label,
+                rect.X,
+                rect.Y,
+                rect.W,
+                rect.H,
+                ControlType: controlType,
+                StepNumber: step,
+                Verb: verb,
+                Mood: mood,
+                LiveTypedText: typedText));
         }
     }
 

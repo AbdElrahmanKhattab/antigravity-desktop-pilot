@@ -156,6 +156,7 @@ public partial class App : System.Windows.Application
         if (_voice.IsAvailable) _ = _voice.WarmUpAsync();
 
         _overlay = new OverlayWindow();
+        _overlay.DoubleEscStopRequested += TriggerEmergencyStop;
         _overlay.Show();
         _overlay.ClearIntent();
 
@@ -535,6 +536,10 @@ public partial class App : System.Windows.Application
         _pill.SetThinkingMode();
         _pill.SetBusyMode(true);
         _pill.SetOutput("");
+        _overlay.SetDoubleEscWatch(true);
+        _overlay.ShowCursorThinking(
+            _sensitiveState?.IsActive == true ? "scoped thinking…" : "looking / reading screen",
+            _sensitiveState?.IsActive == true ? CursorMood.Sensitive : CursorMood.Thinking);
 
         var turnSw = Stopwatch.StartNew();
         var beforeQuotaTask = AgyUsageClient.FetchAsync();
@@ -569,6 +574,9 @@ public partial class App : System.Windows.Application
             var (d5h, dWk, r5h, rWk) = TaskAnalyticsStore.ComputeQuotaDelta(beforeQuota, afterQuota);
 
             bool inSensitive = _sensitiveState?.IsActive == true;
+            _overlay.SetDoubleEscWatch(false);
+            _overlay.ShowTopStatus("done", CursorMood.Done, stepNumber: 0, showEscHint: false);
+            _ = Task.Delay(1600).ContinueWith(_ => _overlay?.HideTopStatus());
             _overlay.ClearIntent();
             _pill.ClearThought();
             _pill.SetBusyMode(false);
