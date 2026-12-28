@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Drawing;
+using System.IO;
 using DesktopPilot.Core.Audit;
 using WinForms = System.Windows.Forms;
 
@@ -8,6 +9,7 @@ namespace DesktopPilot.App.UI;
 public sealed class TrayController : IDisposable
 {
     private readonly WinForms.NotifyIcon _icon;
+    private readonly Icon? _ownedIcon;
     private readonly WinForms.ToolStripMenuItem _visualItem;
     private readonly WinForms.ToolStripMenuItem _focusItem;
     private readonly WinForms.ToolStripMenuItem _toastsItem;
@@ -26,10 +28,11 @@ public sealed class TrayController : IDisposable
 
     public TrayController(AuditLogger audit, string? memoryDir = null)
     {
+        _ownedIcon = LoadTrayIcon();
         _icon = new WinForms.NotifyIcon
         {
             Text = "Antigravity Desktop Pilot",
-            Icon = SystemIcons.Application,
+            Icon = _ownedIcon ?? SystemIcons.Application,
             Visible = true
         };
 
@@ -91,9 +94,25 @@ public sealed class TrayController : IDisposable
         _icon.ShowBalloonTip(3000);
     }
 
+    private static Icon? LoadTrayIcon()
+    {
+        try
+        {
+            var bundled = Path.Combine(AppContext.BaseDirectory, "assets", "antigravity-desktop-pilot.ico");
+            if (File.Exists(bundled))
+                return new Icon(bundled, WinForms.SystemInformation.SmallIconSize);
+
+            if (Environment.ProcessPath is { Length: > 0 } exePath && File.Exists(exePath))
+                return Icon.ExtractAssociatedIcon(exePath);
+        }
+        catch { }
+        return null;
+    }
+
     public void Dispose()
     {
         _icon.Visible = false;
         _icon.Dispose();
+        _ownedIcon?.Dispose();
     }
 }

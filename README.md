@@ -1,8 +1,16 @@
-# Antigravity Desktop Pilot
+<p align="center">
+  <img src="assets/antigravity-desktop-pilot-banner.png" alt="Antigravity Desktop Pilot — Windows UIA-First AI Companion" width="100%" />
+</p>
 
-A fast, lightweight, Windows-native desktop companion powered by your existing **Google Antigravity (`agy acp`)** login, **NexusWindows v3.20.14** (UIA-first background desktop control), and local **Whisper.net (Vulkan/CPU)** Push-to-Talk voice — with **zero external API keys**, **Skydive-style on-screen typing & free ghost cursor**, **per-session Auto-Allow**, and a **scoped Sensitive Session privacy mode**.
+<h1 align="center">Antigravity Desktop Pilot</h1>
 
-> **Platform:** Windows 10 (19041+) / Windows 11 x64 · **Runtime:** .NET 9 WPF · **License:** [MIT](LICENSE)
+<p align="center">
+  A fast, lightweight, Windows-native desktop companion powered by your existing <strong>Google Antigravity (<code>agy acp</code>)</strong> login, <strong>NexusWindows v3.20.14</strong> (UIA-first background desktop control), and local <strong>Whisper.net (Vulkan/CPU)</strong> Push-to-Talk voice — with <strong>zero external API keys</strong>, <strong>Skydive-style on-screen typing &amp; free ghost cursor</strong>, <strong>per-session Auto-Allow</strong>, and a <strong>scoped Sensitive Session privacy mode</strong>.
+</p>
+
+<p align="center">
+  <strong>Windows 10 (19041+) / Windows 11 x64</strong> · <strong>.NET 9 WPF</strong> · <strong>MIT License</strong>
+</p>
 
 ---
 
@@ -69,7 +77,7 @@ Most desktop AI agents either require a paid external LLM API key, constantly ta
 
 **Option A — Clone with Git (recommended for updates & PRs):**
 ```powershell
-git clone https://github.com/<owner>/antigravity-desktop-pilot.git
+git clone https://github.com/AbdElrahmanKhattab/antigravity-desktop-pilot.git
 cd antigravity-desktop-pilot
 ```
 
