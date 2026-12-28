@@ -266,7 +266,10 @@ public partial class App : System.Windows.Application
                 _mcpToolCount = count;
                 _pill.SetFooter($"MCP: Ready ({count} tools) | Visual: {(_policy.AllowGuardedVisualFallback ? "ON" : "OFF")} | Toggle: {_hotkeys.ActiveToggleHotkey} | PTT: {_hotkeys.ActivePttHotkey} | E-Stop: {_hotkeys.ActiveStopHotkey}");
             };
-            _bridge.ConfirmWithLeaseAsync = (_, reason, canLease) => _pill.RequestApprovalDecisionAsync(reason, canLease);
+            _bridge.ConfirmWithLeaseAsync = (_, reason, canLease) =>
+                _hudWindow is { IsLoaded: true, IsVisible: true }
+                    ? _hudWindow.RequestApprovalDecisionAsync(reason, canLease, _sensitiveState?.IsActive == true)
+                    : _pill.RequestApprovalDecisionAsync(reason, canLease);
             _bridge.Start();
 
             _acp = new AcpSessionClient(memory: _memory);
@@ -276,7 +279,12 @@ public partial class App : System.Windows.Application
                 _activeTurnBuffer.Append(chunk);
                 _pill.SetOutput(_activeTurnBuffer.ToString());
             };
-            _acp.ThoughtChunkReceived += thought => _pill.SetThought(thought);
+            _acp.ThoughtChunkReceived += thought =>
+            {
+                _pill.SetThought(thought);
+                _hudFeed.SetLiveThought(thought);
+                SyncHudState(HudOrbState.Normal, "THINKING");
+            };
             _acp.ToolCallReceived += title =>
             {
                 if (title.Contains(".gemini/antigravity-cli", StringComparison.OrdinalIgnoreCase) ||
@@ -288,6 +296,11 @@ public partial class App : System.Windows.Application
                 var shortTitle = title.Replace("MCP Tool ", "");
                 _pill.AddStepChip(shortTitle);
                 _pill.SetState($"Acting: {shortTitle}", "#38BDF8", readyForInput: false, isThinkingOrActing: true);
+                if (shortTitle is "launch" or "windows" or "window" or "look" or "act" or "key_burst" or "repeat_until")
+                {
+                    _hudWindow?.SetCornerAutoShrink(true);
+                }
+                SyncHudState(HudOrbState.Tool, $"ACTING: {shortTitle.ToUpperInvariant()}");
             };
             _acp.PermissionRequested += async req =>
             {
@@ -611,6 +624,7 @@ public partial class App : System.Windows.Application
                 _pill.SetState("Idle", "#38BDF8", readyForInput: true, isThinkingOrActing: false);
             var replySummary = _activeTurnBuffer.Length == 0 ? $"Done ({stopReason})." : _activeTurnBuffer.ToString();
             if (_activeTurnBuffer.Length == 0) _pill.SetOutput(replySummary);
+            _hudFeed.SetLiveThought("");
             _hudFeed.AddTranscript("PILOT", replySummary);
             _hudWindow?.SetCornerAutoShrink(false);
             SyncHudState(HudOrbState.Success, "DONE", afterQuota);
@@ -705,14 +719,19 @@ public partial class App : System.Windows.Application
             {
                 _pill.SetRecordingMode(false);
                 _pill.SetState("Transcribing…", "#818CF8", readyForInput: false, isThinkingOrActing: true);
+                SyncHudState(HudOrbState.Normal, "TRANSCRIBING…");
                 using var wav = _recorder.StopAndBuildWav();
                 var text = _voice is not null ? await _voice.TranscribeWavStreamAsync(wav) : null;
                 if (!string.IsNullOrWhiteSpace(text))
                 {
+                    _hudFeed.SetLiveVoiceTranscript(text);
+                    SyncHudState(HudOrbState.Wake, "VOICE RECEIVED");
                     await HandlePromptAsync(text);
                 }
                 else
                 {
+                    _hudFeed.SetLiveVoiceTranscript("");
+                    SyncHudState(HudOrbState.Idle, "STANDBY");
                     _pill.SetState("Idle", "#38BDF8", readyForInput: true, isThinkingOrActing: false);
                     _pill.SetOutput("No speech detected.");
                     _pill.ShowModal(focusInput: false);
@@ -750,6 +769,7 @@ public partial class App : System.Windows.Application
             _recorder ??= new WinMmAudioRecorder();
             _recorder.Start();
             _pill.SetRecordingMode(true);
+            SyncHudState(HudOrbState.Listen, "LISTENING…");
         }
         catch (Exception ex)
         {
@@ -832,13 +852,36 @@ public partial class App : System.Windows.Application
             }
 
             _hudWindow = new HudWindow();
+            _hudWindow.HudActiveChanged += active => _pill?.SetHudDockMode(active);
             _hudWindow.PromptSubmitted += HandlePromptAsync;
+            _hudWindow.ModelChanged += async modelId =>
+            {
+                _prefs = _prefs with { SelectedModel = modelId };
+                _prefsStore?.Save(_prefs);
+                _pill?.SelectModelById(modelId);
+                if (_acp is not null) await _acp.SetModelAsync(modelId);
+                SyncHudState(HudOrbState.Idle, "STANDBY");
+            };
+            _hudWindow.NewSessionRequested += async () =>
+            {
+                await ResetSessionAsync();
+                _hudFeed.Clear();
+                SyncHudState(HudOrbState.Idle, "STANDBY");
+            };
+            _hudWindow.MemoryViewerRequested += OpenMemoryViewer;
+            _hudWindow.QuotaRefreshRequested += async () =>
+            {
+                var snap = await AgyUsageClient.FetchAsync();
+                _pill?.UpdateAccountQuota(snap);
+                SyncHudState(HudOrbState.Idle, "STANDBY", snap);
+            };
             _hudWindow.StopRequested += TriggerEmergencyStop;
             _hudWindow.PttToggleRequested += async () => await TogglePttAsync();
-            _hudWindow.VisualFallbackToggled += enabled => ToggleVisualFallback(enabled);
-            _hudWindow.FocusToggled += ToggleBringToFront;
+            _hudWindow.HandsFreeToggleRequested += ToggleHandsFreeVoice;
+            _hudWindow.VisualFallbackToggled += enabled => { ToggleVisualFallback(enabled); SyncHudState(HudOrbState.Idle, "STANDBY"); };
+            _hudWindow.FocusToggled += () => { ToggleBringToFront(); SyncHudState(HudOrbState.Idle, "STANDBY"); };
             _hudWindow.SensitiveToggleRequested += async () => await StartSensitiveSessionAsync();
-            _hudWindow.AutoAllowToggleRequested += ToggleAutoAllow;
+            _hudWindow.AutoAllowToggleRequested += () => { ToggleAutoAllow(); SyncHudState(HudOrbState.Idle, "STANDBY"); };
             _hudWindow.AdhdModeChanged += enabled =>
             {
                 _prefs = _prefs with { AdhdModeEnabled = enabled };
@@ -851,9 +894,19 @@ public partial class App : System.Windows.Application
                 _prefsStore?.Save(_prefs);
                 SyncHudState(HudOrbState.Idle, "STANDBY");
             };
-            _hudWindow.Closed += (_, _) => _hudWindow = null;
+            _hudWindow.Closed += (_, _) =>
+            {
+                _hudWindow = null;
+                _pill?.SetHudDockMode(false);
+            };
             _hudWindow.Show();
+            _pill?.SetHudDockMode(true);
             SyncHudState(HudOrbState.Idle, _sensitiveState?.IsActive == true ? "SENSITIVE STANDBY" : "STANDBY");
+            _ = Task.Run(async () =>
+            {
+                var snap = await AgyUsageClient.FetchAsync();
+                SyncHudState(HudOrbState.Idle, _sensitiveState?.IsActive == true ? "SENSITIVE STANDBY" : "STANDBY", snap);
+            });
         });
     }
 
@@ -896,6 +949,10 @@ public partial class App : System.Windows.Application
             visualFallback = _policy?.AllowGuardedVisualFallback == true,
             bringToFront = _bridge?.BringLaunchedAppsToFront == true,
             adhdMode = _prefs.AdhdModeEnabled,
+            handsFree = _handsFreeActive,
+            recording = _recorder?.IsRecording == true,
+            liveThought = _hudFeed.LiveThought,
+            voiceTranscript = _hudFeed.LiveVoiceTranscript,
             model = _acp?.ActiveModel ?? _prefs.SelectedModel,
             mcpTools = _mcpToolCount > 0 ? _mcpToolCount : 12,
             tokens = _quota?.SessionTotalTokens ?? 0,
@@ -1037,6 +1094,8 @@ public partial class App : System.Windows.Application
                     var text = await _voice.TranscribeWavStreamAsync(wav);
                     if (!string.IsNullOrWhiteSpace(text))
                     {
+                        _hudFeed.SetLiveVoiceTranscript(text);
+                        SyncHudState(HudOrbState.Wake, "VOICE RECEIVED");
                         await Dispatcher.InvokeAsync(async () => await HandlePromptAsync(text));
                     }
                 }

@@ -5,7 +5,8 @@ public enum CursorShape
     Arrow,
     IBeam,
     Hand,
-    Eye
+    Eye,
+    Thinking
 }
 
 public enum CursorMood
@@ -36,9 +37,23 @@ public static class PilotOverlayTheme
 
 public static class CursorMorphResolver
 {
-    public static CursorShape FromControlType(string? controlType, bool isVisionActive = false)
+    public static CursorShape FromControlType(string? controlType, bool isVisionActive = false) =>
+        Resolve(controlType, verb: null, isVisionActive ? CursorMood.Vision : CursorMood.Acting);
+
+    public static CursorShape Resolve(string? controlType, string? verb, CursorMood mood)
     {
-        if (isVisionActive) return CursorShape.Eye;
+        if (mood == CursorMood.Vision) return CursorShape.Eye;
+        if (mood == CursorMood.Thinking) return CursorShape.Thinking;
+
+        if (!string.IsNullOrWhiteSpace(verb))
+        {
+            var v = verb.Trim().ToLowerInvariant();
+            if (v is "type" or "typetext" or "key" or "keys" or "key_burst")
+                return CursorShape.IBeam;
+            if (v is "click" or "double-click" or "double_click" or "right-click" or "right_click" or "press")
+                return CursorShape.Hand;
+        }
+
         if (string.IsNullOrWhiteSpace(controlType)) return CursorShape.Arrow;
 
         var norm = controlType.Trim().ToLowerInvariant();

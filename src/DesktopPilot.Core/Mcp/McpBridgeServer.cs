@@ -1004,7 +1004,16 @@ public sealed class McpBridgeServer : IAsyncDisposable
         if (WindowRectResolver?.Invoke(hwnd) is { W: > 0, H: > 0 } rect)
         {
             var app = targs?["app"]?.GetValue<string?>() ?? "app";
-            OverlayIntentRaised?.Invoke(new OverlayIntent($"Opened {app}", rect.X, rect.Y, rect.W, rect.H));
+            OverlayIntentRaised?.Invoke(new OverlayIntent(
+                $"Opened {app}",
+                rect.X,
+                rect.Y,
+                rect.W,
+                rect.H,
+                ControlType: null,
+                StepNumber: NextTurnStep(),
+                Verb: "open",
+                Mood: CursorMood.Acting));
         }
     }
 
@@ -1316,7 +1325,7 @@ public sealed class McpBridgeServer : IAsyncDisposable
             foreach (var el in elems)
             {
                 if (el is not JsonObject obj) continue;
-                if (!TryParseBounds(obj["bounds"], out var rect)) continue;
+                if (!TryParseBounds(obj["bounds"] ?? obj["rect"] ?? obj["bbox"] ?? obj, out var rect)) continue;
 
                 int? idxNum = obj["index"]?.GetValue<int?>();
                 if (!viewport.IsEmpty && idxNum.HasValue && documentIndices.Contains(idxNum.Value))

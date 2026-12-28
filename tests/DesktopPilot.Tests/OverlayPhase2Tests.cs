@@ -60,6 +60,14 @@ public sealed class OverlayPhase2Tests
         Assert.Equal(CursorShape.Eye, CursorMorphResolver.FromControlType("Button", isVisionActive: true));
         Assert.Equal(CursorShape.Arrow, CursorMorphResolver.FromControlType("Pane"));
         Assert.Equal(CursorShape.Arrow, CursorMorphResolver.FromControlType(null));
+
+        // State/verb-driven morphing (Thinking, Typing, Clicking, Vision, Normal)
+        Assert.Equal(CursorShape.Thinking, CursorMorphResolver.Resolve(null, null, CursorMood.Thinking));
+        Assert.Equal(CursorShape.IBeam, CursorMorphResolver.Resolve(null, "type", CursorMood.Acting));
+        Assert.Equal(CursorShape.IBeam, CursorMorphResolver.Resolve(null, "key", CursorMood.Acting));
+        Assert.Equal(CursorShape.Hand, CursorMorphResolver.Resolve(null, "click", CursorMood.Acting));
+        Assert.Equal(CursorShape.Eye, CursorMorphResolver.Resolve("Edit", "type", CursorMood.Vision));
+        Assert.Equal(CursorShape.Arrow, CursorMorphResolver.Resolve(null, "open", CursorMood.Acting));
     }
 
     [Fact]

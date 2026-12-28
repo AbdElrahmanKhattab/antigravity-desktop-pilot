@@ -243,7 +243,8 @@ public partial class OverlayWindow : Window
         {
             if (!IsVisible) Show();
             var accentHex = PilotOverlayTheme.AccentHex(mood);
-            ApplyCursorAppearance(accentHex, mood == CursorMood.Vision ? CursorShape.Eye : CursorShape.Arrow, showThinkingRing: true);
+            var shape = CursorMorphResolver.Resolve(controlType: null, verb: null, mood);
+            ApplyCursorAppearance(accentHex, shape, showThinkingRing: true);
             SetCommentaryChip(0, mood == CursorMood.Vision ? "vision" : "", message, accentHex, showCaret: false);
 
             if (double.IsNaN(_cursorDipX) || double.IsNaN(_cursorDipY))
@@ -298,7 +299,7 @@ public partial class OverlayWindow : Window
         TargetLockScale.BeginAnimation(ScaleTransform.ScaleXProperty, new DoubleAnimation(1.35, 1.0, TimeSpan.FromMilliseconds(220)) { EasingFunction = lockEase });
         TargetLockScale.BeginAnimation(ScaleTransform.ScaleYProperty, new DoubleAnimation(1.35, 1.0, TimeSpan.FromMilliseconds(220)) { EasingFunction = lockEase });
 
-        var shape = CursorMorphResolver.FromControlType(intent.ControlType, intent.Mood == CursorMood.Vision);
+        var shape = CursorMorphResolver.Resolve(intent.ControlType, intent.Verb, intent.Mood);
         bool isTyping = !string.IsNullOrWhiteSpace(intent.LiveTypedText) ||
                         string.Equals(intent.Verb, "type", StringComparison.OrdinalIgnoreCase);
 
@@ -350,6 +351,7 @@ public partial class OverlayWindow : Window
         HandCursor.Fill = brush;
         EyeOutline.Stroke = brush;
         EyePupil.Fill = brush;
+        ThinkingGlyph.Fill = brush;
         CursorRipple.Stroke = brush;
         CursorRipple.Fill = new SolidColorBrush(System.Windows.Media.Color.FromArgb(40, accent.R, accent.G, accent.B));
         ThinkingRing.Stroke = brush;
@@ -358,6 +360,7 @@ public partial class OverlayWindow : Window
         IBeamCursor.Visibility = shape == CursorShape.IBeam ? Visibility.Visible : Visibility.Collapsed;
         HandCursor.Visibility = shape == CursorShape.Hand ? Visibility.Visible : Visibility.Collapsed;
         EyeCursor.Visibility = shape == CursorShape.Eye ? Visibility.Visible : Visibility.Collapsed;
+        ThinkingCursor.Visibility = shape == CursorShape.Thinking ? Visibility.Visible : Visibility.Collapsed;
 
         if (showThinkingRing)
         {

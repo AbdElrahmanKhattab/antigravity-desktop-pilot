@@ -99,6 +99,30 @@ public sealed class HudPhase3Tests
     }
 
     [Fact]
+    public void HudSessionFeed_Tracks_LiveThought_And_VoiceTranscript_With_SensitiveRedaction()
+    {
+        var feed = new HudSessionFeed();
+        feed.SetLiveThought("Opening Brave and searching for 2048 game");
+        feed.SetLiveVoiceTranscript("Open Brave and search 2048");
+
+        Assert.Equal("Opening Brave and searching for 2048 game", feed.LiveThought);
+        Assert.Equal("Open Brave and search 2048", feed.LiveVoiceTranscript);
+
+        feed.SetSensitiveMode(true);
+        Assert.Equal("", feed.LiveThought);
+        Assert.Equal("", feed.LiveVoiceTranscript);
+
+        feed.SetLiveThought("Reading bank balance");
+        feed.SetLiveVoiceTranscript("My pin is 1234");
+        Assert.Equal("[Scoped thinking…]", feed.LiveThought);
+        Assert.Equal("[Voice input redacted]", feed.LiveVoiceTranscript);
+
+        feed.Clear();
+        Assert.Equal("", feed.LiveThought);
+        Assert.Equal("", feed.LiveVoiceTranscript);
+    }
+
+    [Fact]
     public void SlashCommandRouter_And_Preferences_Support_Hud_And_AdhdMode()
     {
         Assert.Equal(SlashCommandKind.ToggleHud, SlashCommandRouter.TryParse("/hud"));

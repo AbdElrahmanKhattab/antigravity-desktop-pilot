@@ -164,9 +164,13 @@ public sealed class HudSessionFeed
     private readonly List<HudTranscriptEntry> _transcript = new();
     private readonly List<HudActionEntry> _actions = new();
     private readonly int _maxItems;
+    private string _liveThought = "";
+    private string _liveVoiceTranscript = "";
 
     public bool IsSensitiveMode { get; private set; }
     public bool AllowCopy => !IsSensitiveMode;
+    public string LiveThought { get { lock (_lock) return _liveThought; } }
+    public string LiveVoiceTranscript { get { lock (_lock) return _liveVoiceTranscript; } }
 
     public HudSessionFeed(int maxItems = 80)
     {
@@ -178,11 +182,33 @@ public sealed class HudSessionFeed
         lock (_lock)
         {
             IsSensitiveMode = active;
+            _liveThought = "";
+            _liveVoiceTranscript = "";
             if (!active)
             {
                 _transcript.Clear();
                 _actions.Clear();
             }
+        }
+    }
+
+    public void SetLiveThought(string? thought)
+    {
+        lock (_lock)
+        {
+            _liveThought = string.IsNullOrWhiteSpace(thought)
+                ? ""
+                : (IsSensitiveMode ? "[Scoped thinking…]" : thought.Replace('\r', ' ').Replace('\n', ' ').Trim());
+        }
+    }
+
+    public void SetLiveVoiceTranscript(string? text)
+    {
+        lock (_lock)
+        {
+            _liveVoiceTranscript = string.IsNullOrWhiteSpace(text)
+                ? ""
+                : (IsSensitiveMode ? "[Voice input redacted]" : text.Trim());
         }
     }
 
@@ -224,6 +250,8 @@ public sealed class HudSessionFeed
         {
             _transcript.Clear();
             _actions.Clear();
+            _liveThought = "";
+            _liveVoiceTranscript = "";
         }
     }
 }

@@ -11,6 +11,7 @@ public static class NativeUiaHelper
         {
             var el = AutomationElement.FromPoint(new System.Windows.Point(x, y));
             if (el is null) return null;
+            if (el.Current.ProcessId == Environment.ProcessId) return null;
 
             string name = el.Current.Name ?? "";
             string controlType = el.Current.ControlType?.ProgrammaticName ?? "";

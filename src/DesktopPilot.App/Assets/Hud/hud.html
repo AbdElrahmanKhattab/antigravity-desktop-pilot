@@ -23,41 +23,52 @@
     font-family: "Segoe UI", system-ui, -apple-system, sans-serif;
     user-select: none;
   }
-  body.compact .side-panel, body.compact .mode-bar, body.compact .cmd-bar, body.compact .hdr-meta { display: none !important; }
+  body.compact .side-panel, body.compact .mode-bar, body.compact .cmd-bar, body.compact .hdr-meta, body.compact .hdr-controls { display: none !important; }
   body.compact .main-grid { grid-template-columns: 1fr; }
-  body.compact .orb-wrap canvas { width: 220px !important; height: 220px !important; }
+  body.compact .orb-wrap { width: 175px; height: 175px; }
+  body.compact #orbCanvas { width: 170px !important; height: 170px !important; }
 
   .shell {
-    display: flex; flex-direction: column; height: 100vh; padding: 14px 18px 16px; gap: 12px;
+    display: flex; flex-direction: column; height: 100vh; padding: 14px 18px 16px; gap: 10px;
   }
   .topbar {
-    display: flex; align-items: center; justify-content: space-between; gap: 12px;
+    display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
   }
   .brand { display: flex; flex-direction: column; gap: 2px; }
-  .brand-title {
-    font-size: 15px; font-weight: 700; letter-spacing: 0.26em; color: var(--accent);
-  }
-  .brand-sub { font-size: 10px; letter-spacing: 0.16em; color: var(--muted); }
+  .brand-title { font-size: 15px; font-weight: 700; letter-spacing: 0.24em; color: var(--accent); }
+  .brand-sub { font-size: 10px; letter-spacing: 0.14em; color: var(--muted); }
   .hdr-meta { font-size: 11px; color: var(--dim); margin-top: 2px; }
-  .hdr-actions { display: flex; align-items: center; gap: 8px; }
-  .clock { text-align: right; margin-right: 8px; }
-  .clock-time { font-size: 16px; font-weight: 700; font-family: Consolas, monospace; color: var(--text); }
-  .clock-date { font-size: 10px; letter-spacing: 0.12em; color: var(--muted); }
+  .hdr-actions { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; }
+  .hdr-controls { display: flex; align-items: center; gap: 6px; }
+  .model-select {
+    background: rgba(15, 23, 42, 0.92); color: var(--text); border: 1px solid var(--border);
+    border-radius: 9px; padding: 6px 10px; font-size: 11.5px; font-family: inherit; outline: none; cursor: pointer;
+  }
+  .model-select:hover, .model-select:focus { border-color: var(--accent); }
+  .clock { text-align: right; margin: 0 4px; }
+  .clock-time { font-size: 15px; font-weight: 700; font-family: Consolas, monospace; color: var(--text); }
+  .clock-date { font-size: 9.5px; letter-spacing: 0.12em; color: var(--muted); }
   .icon-btn {
-    width: 34px; height: 34px; border-radius: 9px; border: 1px solid var(--border);
+    height: 33px; min-width: 33px; padding: 0 9px; border-radius: 9px; border: 1px solid var(--border);
     background: rgba(15, 23, 42, 0.85); color: var(--text); cursor: pointer;
-    display: grid; place-items: center; font-size: 14px; transition: border-color 0.18s, background 0.18s;
+    display: inline-flex; align-items: center; justify-content: center; gap: 5px;
+    font-size: 12px; font-weight: 600; transition: border-color 0.18s, background 0.18s;
   }
   .icon-btn:hover { border-color: var(--accent); background: rgba(56, 189, 248, 0.14); }
-  .badge {
-    font-size: 10.5px; font-weight: 600; padding: 4px 10px; border-radius: 999px;
-    border: 1px solid var(--border); background: rgba(15, 23, 42, 0.9); color: var(--accent);
-    letter-spacing: 0.08em;
+  .icon-btn.recording { border-color: #F43F5E; background: rgba(244, 63, 94, 0.25); color: #FDA4AF; }
+
+  .approval-banner {
+    display: none; align-items: center; justify-content: space-between; gap: 10px;
+    background: rgba(37, 28, 15, 0.96); border: 1px solid #F59E0B; border-radius: 12px; padding: 9px 14px;
   }
+  .approval-banner.show { display: flex; }
+  .approval-text { font-size: 12px; color: #FDE68A; flex: 1; }
+  .approval-btns { display: flex; gap: 6px; }
+  .appr-btn { padding: 6px 11px; border-radius: 8px; border: none; color: #fff; font-weight: 700; font-size: 11px; cursor: pointer; }
 
   .main-grid {
     flex: 1; min-height: 0;
-    display: grid; grid-template-columns: 300px 1fr 310px; gap: 14px; align-items: stretch;
+    display: grid; grid-template-columns: 310px 1fr 310px; gap: 14px; align-items: stretch;
   }
   .panel {
     background: var(--panel); border: 1px solid var(--border); border-radius: 14px;
@@ -66,7 +77,7 @@
   }
   .panel-hdr {
     display: flex; align-items: center; justify-content: space-between;
-    padding: 10px 13px; border-bottom: 1px solid rgba(148, 163, 184, 0.12);
+    padding: 9px 13px; border-bottom: 1px solid rgba(148, 163, 184, 0.12);
     font-size: 10.5px; font-weight: 700; letter-spacing: 0.18em; color: var(--accent);
   }
   .panel-body {
@@ -77,28 +88,30 @@
 
   .msg-role { font-size: 10px; font-weight: 700; letter-spacing: 0.14em; color: var(--accent); margin-bottom: 3px; }
   .msg-role.user { color: var(--accent-2); }
+  .msg-role.thought { color: #A5B4FC; }
   .msg-text { font-size: 12.5px; line-height: 1.5; color: #E2E8F0; white-space: pre-wrap; word-break: break-word; }
+  .msg-text.thought-box {
+    font-style: italic; color: #94A3B8; font-size: 11.8px;
+    border-left: 2px solid #818CF8; padding-left: 8px; background: rgba(129, 140, 248, 0.08);
+    border-radius: 0 8px 8px 0; padding: 6px 8px;
+  }
 
   .center-stage {
     display: flex; flex-direction: column; align-items: center; justify-content: center;
-    position: relative; min-height: 0; gap: 10px;
+    position: relative; min-height: 0; gap: 9px;
   }
-  .orb-wrap {
-    position: relative; display: grid; place-items: center; width: 390px; height: 390px;
-  }
+  .orb-wrap { position: relative; display: grid; place-items: center; width: 350px; height: 350px; }
   .orb-reticle {
-    position: absolute; inset: 14px; border-radius: 50%;
+    position: absolute; inset: 12px; border-radius: 50%;
     border: 1px solid rgba(56, 189, 248, 0.18);
-    box-shadow: inset 0 0 40px rgba(56, 189, 248, 0.08);
-    pointer-events: none;
+    box-shadow: inset 0 0 40px rgba(56, 189, 248, 0.08); pointer-events: none;
   }
   .orb-reticle::before {
     content: ""; position: absolute; inset: 16px; border-radius: 50%;
-    border: 1px dashed rgba(129, 140, 248, 0.24);
-    animation: spinSlow 36s linear infinite;
+    border: 1px dashed rgba(129, 140, 248, 0.24); animation: spinSlow 36s linear infinite;
   }
   @keyframes spinSlow { to { transform: rotate(360deg); } }
-  #orbCanvas { width: 370px; height: 370px; display: block; }
+  #orbCanvas { width: 340px; height: 340px; display: block; }
 
   .orb-status {
     display: flex; align-items: center; gap: 8px;
@@ -106,15 +119,26 @@
   }
   .status-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 10px var(--accent); }
 
-  .mode-bar { display: flex; gap: 10px; flex-wrap: wrap; justify-content: center; margin-top: 2px; }
+  /* Live word-by-word voice transcription right under the orb */
+  .voice-caption {
+    display: none; max-width: 520px; text-align: center;
+    padding: 8px 16px; border-radius: 12px;
+    background: rgba(15, 23, 42, 0.88); border: 1px solid rgba(56, 189, 248, 0.35);
+    color: #F8FAFC; font-size: 13.5px; font-weight: 600; line-height: 1.45;
+    box-shadow: 0 4px 20px rgba(0, 0, 0, 0.45);
+  }
+  .voice-caption.show { display: block; }
+  .voice-caption-tag { font-size: 9.5px; letter-spacing: 0.16em; color: var(--accent); display: block; margin-bottom: 3px; }
+
+  .mode-bar { display: flex; gap: 8px; flex-wrap: wrap; justify-content: center; margin-top: 2px; }
   .mode-pill {
-    padding: 8px 15px; border-radius: 999px; border: 1px solid var(--border);
-    background: rgba(15, 23, 42, 0.85); color: #E2E8F0; font-size: 11px; font-weight: 700;
-    letter-spacing: 0.12em; cursor: pointer; transition: all 0.18s;
+    padding: 7px 13px; border-radius: 999px; border: 1px solid var(--border);
+    background: rgba(15, 23, 42, 0.85); color: #E2E8F0; font-size: 10.8px; font-weight: 700;
+    letter-spacing: 0.10em; cursor: pointer; transition: all 0.18s;
   }
   .mode-pill:hover, .mode-pill.active {
     border-color: var(--accent); color: #FFF;
-    background: rgba(56, 189, 248, 0.2); box-shadow: 0 0 16px rgba(56, 189, 248, 0.22);
+    background: rgba(56, 189, 248, 0.22); box-shadow: 0 0 16px rgba(56, 189, 248, 0.22);
   }
 
   .right-col { display: flex; flex-direction: column; gap: 12px; min-height: 0; }
@@ -129,7 +153,7 @@
   .act-desc { font-size: 11.5px; color: #CBD5E1; margin-top: 2px; word-break: break-word; }
 
   .cmd-bar {
-    display: flex; align-items: center; gap: 8px; max-width: 720px; width: 100%; margin: 0 auto;
+    display: flex; align-items: center; gap: 8px; max-width: 740px; width: 100%; margin: 0 auto;
     background: rgba(13, 20, 36, 0.94); border: 1px solid var(--border); border-radius: 13px; padding: 7px 9px;
   }
   .cmd-input {
@@ -151,10 +175,7 @@
   .drawer-hdr { display: flex; justify-content: space-between; align-items: center; }
   .drawer-title { font-size: 12px; font-weight: 700; letter-spacing: 0.2em; color: var(--accent); }
   .swatches { display: flex; gap: 10px; flex-wrap: wrap; }
-  .swatch {
-    width: 28px; height: 28px; border-radius: 50%; cursor: pointer;
-    border: 2px solid transparent; transition: transform 0.15s;
-  }
+  .swatch { width: 28px; height: 28px; border-radius: 50%; cursor: pointer; border: 2px solid transparent; transition: transform 0.15s; }
   .swatch.active { border-color: #fff; transform: scale(1.12); }
   .toggle-row {
     display: flex; align-items: center; justify-content: space-between; gap: 10px;
@@ -173,36 +194,63 @@
       <div class="hdr-meta" id="hdrMeta">Model: Hydrogen Med · MCP: Ready · WDA: Active</div>
     </div>
     <div class="hdr-actions">
-      <span class="badge" id="modeBadge">UIA-FIRST</span>
+      <div class="hdr-controls">
+        <select class="model-select" id="modelSelect" title="Select Antigravity Model">
+          <option value="gemini-4-hydrogen-medium">Hydrogen Med</option>
+          <option value="gemini-4-hydrogen-low">Hydrogen Low</option>
+          <option value="gemini-helium-low">Helium Low</option>
+          <option value="gemini-helium-medium">Helium Med</option>
+          <option value="gemini-helium-high">Helium High</option>
+          <option value="gemini-4-neon-medium">Neon Medium</option>
+          <option value="gemini-4-neon-high">Neon High</option>
+          <option value="gemini-pro-orchestrator-neon">Orchestrator</option>
+        </select>
+        <button class="icon-btn" id="btnMemory" title="App Memory Viewer">🧠 Memory</button>
+        <button class="icon-btn" id="btnNew" title="Start Fresh Session">+ New</button>
+      </div>
       <div class="clock">
         <div class="clock-time" id="clockTime">--:--</div>
         <div class="clock-date" id="clockDate">---</div>
       </div>
       <button class="icon-btn" id="btnActivity" title="Activity Log">🕒</button>
       <button class="icon-btn" id="btnSettings" title="Settings">⚙</button>
-      <button class="icon-btn" id="btnCollapse" title="Back to Compact Orb">✕</button>
+      <button class="icon-btn" id="btnCollapse" title="Close HUD &amp; Return to Compact Orb">✕</button>
     </div>
   </header>
+
+  <div class="approval-banner" id="approvalBanner">
+    <div class="approval-text" id="approvalText">Approval required…</div>
+    <div class="approval-btns">
+      <button class="appr-btn" id="btnApprAllow" style="background:#16A34A;">Allow</button>
+      <button class="appr-btn" id="btnApprTask" style="background:#0284C7;">Task</button>
+      <button class="appr-btn" id="btnApprSession" style="background:#D97706;">Session</button>
+      <button class="appr-btn" id="btnApprDeny" style="background:#475569;">Deny</button>
+    </div>
+  </div>
 
   <main class="main-grid">
     <section class="panel side-panel">
       <div class="panel-hdr"><span>TRANSCRIPT</span><span id="sensitiveTag" style="display:none;color:#C084FC;">🔒 SCOPED</span></div>
       <div class="panel-body" id="transcriptBody">
-        <div class="msg-text" style="color:var(--muted);">Ready. Ask Desktop Pilot anything or switch back to the compact orb anytime.</div>
+        <div class="msg-text" style="color:var(--muted);">Ready. Ask Desktop Pilot anything — voice, text, or slash commands.</div>
       </div>
     </section>
 
     <section class="center-stage">
       <div class="orb-wrap">
         <div class="orb-reticle"></div>
-        <canvas id="orbCanvas" width="370" height="370"></canvas>
+        <canvas id="orbCanvas" width="340" height="340"></canvas>
       </div>
       <div class="orb-status">
         <span class="status-dot" id="statusDot"></span>
         <span id="statusLabel">STANDBY</span>
       </div>
+      <div class="voice-caption" id="voiceCaption">
+        <span class="voice-caption-tag" id="voiceCaptionTag">🎙 VOICE TRANSCRIPT</span>
+        <span id="voiceCaptionText"></span>
+      </div>
       <div class="mode-bar">
-        <button class="mode-pill" id="btnVoice">🎙 VOICE</button>
+        <button class="mode-pill" id="btnHandsFree">🎙 HANDS-FREE</button>
         <button class="mode-pill" id="btnVision">👁 VISION</button>
         <button class="mode-pill" id="btnSensitive">🔒 SENSITIVE</button>
         <button class="mode-pill" id="btnAutoAllow">⚡ AUTO-ALLOW</button>
@@ -211,7 +259,13 @@
 
     <div class="right-col side-panel">
       <section class="panel" style="flex:0 0 auto;">
-        <div class="panel-hdr"><span>SYSTEM</span><span id="healthBadge" style="color:#34D399;">HEALTHY</span></div>
+        <div class="panel-hdr">
+          <span>SYSTEM</span>
+          <div style="display:flex;align-items:center;gap:6px;">
+            <span id="healthBadge" style="color:#34D399;">HEALTHY</span>
+            <button class="icon-btn" id="btnRefreshQuota" style="height:22px;min-width:22px;padding:0 5px;font-size:11px;" title="Refresh Live Gemini Quota">↻</button>
+          </div>
+        </div>
         <div class="panel-body" style="gap:6px;">
           <div class="metric-row"><span>GEMINI 5-HOUR</span><span class="metric-val" id="q5hVal">--%</span></div>
           <div class="bar-track"><div class="bar-fill" id="q5hBar" style="width:0%"></div></div>
@@ -235,13 +289,12 @@
 
   <footer class="cmd-bar">
     <button class="icon-btn" id="btnStop" title="Emergency Stop (Ctrl+Alt+F12)" style="color:#F87171;">■</button>
-    <button class="icon-btn" id="btnMic" title="Push-to-Talk Voice">🎙</button>
+    <button class="icon-btn" id="btnMic" title="Push-to-Talk Voice (Click to start/stop)">🎙</button>
     <input class="cmd-input" id="cmdInput" placeholder="Ask Desktop Pilot… / اطلب أي حاجة" />
     <button class="cmd-send" id="btnSend">➤</button>
   </footer>
 </div>
 
-<!-- Settings Drawer -->
 <aside class="drawer" id="settingsDrawer">
   <div class="drawer-hdr">
     <span class="drawer-title">SETTINGS</span>
@@ -272,7 +325,6 @@
   </div>
 </aside>
 
-<!-- Activity Drawer -->
 <aside class="drawer" id="activityDrawer">
   <div class="drawer-hdr">
     <span class="drawer-title">ACTIVITY LOG</span>
@@ -288,7 +340,6 @@
     try { window.chrome?.webview?.postMessage(JSON.stringify({ type, ...payload })); } catch {}
   };
 
-  // Clock & Uptime
   const startedAt = Date.now();
   const updateClock = () => {
     const d = new Date();
@@ -300,7 +351,6 @@
   updateClock();
   setInterval(updateClock, 1000);
 
-  // State parameters (10 states x 16 params from OpenUltron v3 neural orb)
   const ORB_PARAMS = {
     idle:    [0.00, 0.0, 0.35, 0.10, 0.10, 0.5, 0.00, 0.00, 0.0, 0, 0.85, 0.15, 0, 0.05, 0.00, 0.00],
     wake:    [0.04, 0.0, 0.70, 0.20, 0.35, 1.0, 0.15, 0.00, 0.3, 0, 1.15, 0.45, 0, 0.60, 1.00, 0.00],
@@ -324,7 +374,37 @@
     return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
   };
 
-  // WebGL2 Volumetric Particle Cloud + Synapse Web Renderer (re-themed to accentHex)
+  // Word-by-word voice caption animator under the orb
+  let lastVoiceText = '';
+  let voiceAnimTimer = null;
+  const showVoiceCaption = (text, tagLabel) => {
+    const box = document.getElementById('voiceCaption');
+    const txtEl = document.getElementById('voiceCaptionText');
+    const tagEl = document.getElementById('voiceCaptionTag');
+    if (tagLabel) tagEl.textContent = tagLabel;
+    if (!text) {
+      box.classList.remove('show');
+      lastVoiceText = '';
+      if (voiceAnimTimer) clearInterval(voiceAnimTimer);
+      return;
+    }
+    box.classList.add('show');
+    if (text === lastVoiceText) return;
+    lastVoiceText = text;
+    if (voiceAnimTimer) clearInterval(voiceAnimTimer);
+    const words = text.split(/\s+/);
+    let idx = 0;
+    txtEl.textContent = '';
+    voiceAnimTimer = setInterval(() => {
+      idx++;
+      txtEl.textContent = words.slice(0, idx).join(' ') + (idx < words.length ? ' ▌' : '');
+      if (idx >= words.length) {
+        clearInterval(voiceAnimTimer);
+        voiceAnimTimer = null;
+      }
+    }, 65);
+  };
+
   const canvas = document.getElementById('orbCanvas');
   const gl = canvas.getContext('webgl2', { alpha: true, premultipliedAlpha: true, antialias: true });
 
@@ -386,12 +466,7 @@
       float a = vAlpha * soft;
       o = vec4(col * a, a);
     }`;
-    const compile = (type, src) => {
-      const sh = gl.createShader(type);
-      gl.shaderSource(sh, src);
-      gl.compileShader(sh);
-      return sh;
-    };
+    const compile = (type, src) => { const sh = gl.createShader(type); gl.shaderSource(sh, src); gl.compileShader(sh); return sh; };
     const prog = gl.createProgram();
     gl.attachShader(prog, compile(gl.VERTEX_SHADER, VS));
     gl.attachShader(prog, compile(gl.FRAGMENT_SHADER, FS));
@@ -399,80 +474,50 @@
     gl.useProgram(prog);
 
     const COUNT = 26000;
-    const d0 = new Float32Array(COUNT * 4);
-    const d1 = new Float32Array(COUNT * 4);
+    const d0 = new Float32Array(COUNT * 4), d1 = new Float32Array(COUNT * 4);
     for (let i = 0; i < COUNT; i++) {
-      const u = Math.random() * 2 - 1;
-      const phi = Math.random() * Math.PI * 2;
-      const s = Math.sqrt(1 - u * u);
-      d0[i*4] = s * Math.cos(phi);
-      d0[i*4+1] = u;
-      d0[i*4+2] = s * Math.sin(phi);
-      d0[i*4+3] = Math.pow(Math.random(), 2.2) * 0.42;
-      d1[i*4] = Math.random();
-      d1[i*4+1] = i % 2;
-      d1[i*4+2] = Math.random();
-      d1[i*4+3] = 1.0;
+      const u = Math.random() * 2 - 1, phi = Math.random() * Math.PI * 2, s = Math.sqrt(1 - u * u);
+      d0[i*4] = s * Math.cos(phi); d0[i*4+1] = u; d0[i*4+2] = s * Math.sin(phi); d0[i*4+3] = Math.pow(Math.random(), 2.2) * 0.42;
+      d1[i*4] = Math.random(); d1[i*4+1] = i % 2; d1[i*4+2] = Math.random(); d1[i*4+3] = 1.0;
     }
-    const vao = gl.createVertexArray();
-    gl.bindVertexArray(vao);
+    const vao = gl.createVertexArray(); gl.bindVertexArray(vao);
     const bindAttr = (loc, arr) => {
-      const b = gl.createBuffer();
-      gl.bindBuffer(gl.ARRAY_BUFFER, b);
-      gl.bufferData(gl.ARRAY_BUFFER, arr, gl.STATIC_DRAW);
-      gl.enableVertexAttribArray(loc);
-      gl.vertexAttribPointer(loc, 4, gl.FLOAT, false, 0, 0);
+      const b = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, b); gl.bufferData(gl.ARRAY_BUFFER, arr, gl.STATIC_DRAW);
+      gl.enableVertexAttribArray(loc); gl.vertexAttribPointer(loc, 4, gl.FLOAT, false, 0, 0);
     };
-    bindAttr(0, d0);
-    bindAttr(1, d1);
-
+    bindAttr(0, d0); bindAttr(1, d1);
     const loc = (n) => gl.getUniformLocation(prog, n);
-    const uTime = loc('uTime'), uMorph = loc('uMorph'), uRing = loc('uRing'),
-          uSpin = loc('uSpin'), uRipple = loc('uRipple'), uScatter = loc('uScatter'),
-          uHeat = loc('uHeat'), uBright = loc('uBright'), uColor1 = loc('uColor1'), uColor2 = loc('uColor2');
-
-    gl.enable(gl.BLEND);
-    gl.blendFunc(gl.ONE, gl.ONE);
+    const uTime = loc('uTime'), uMorph = loc('uMorph'), uRing = loc('uRing'), uSpin = loc('uSpin'),
+          uRipple = loc('uRipple'), uScatter = loc('uScatter'), uHeat = loc('uHeat'), uBright = loc('uBright'),
+          uColor1 = loc('uColor1'), uColor2 = loc('uColor2');
+    gl.enable(gl.BLEND); gl.blendFunc(gl.ONE, gl.ONE);
 
     renderOrb = (t) => {
       gl.viewport(0, 0, canvas.width, canvas.height);
-      gl.clearColor(0, 0, 0, 0);
-      gl.clear(gl.COLOR_BUFFER_BIT);
-      gl.useProgram(prog);
-      gl.bindVertexArray(vao);
+      gl.clearColor(0, 0, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT);
+      gl.useProgram(prog); gl.bindVertexArray(vao);
       const [r1, g1, b1] = hexToRgb(accentHex);
-      gl.uniform1f(uTime, t);
-      gl.uniform1f(uMorph, liveParams[0]);
-      gl.uniform1f(uRing, liveParams[1]);
-      gl.uniform1f(uSpin, liveParams[2]);
-      gl.uniform1f(uRipple, liveParams[8]);
-      gl.uniform1f(uScatter, liveParams[15]);
-      gl.uniform1f(uHeat, liveParams[6]);
-      gl.uniform1f(uBright, liveParams[10]);
-      gl.uniform3f(uColor1, r1/255, g1/255, b1/255);
-      gl.uniform3f(uColor2, 0.506, 0.549, 0.973); // #818CF8 indigo highlight
+      gl.uniform1f(uTime, t); gl.uniform1f(uMorph, liveParams[0]); gl.uniform1f(uRing, liveParams[1]);
+      gl.uniform1f(uSpin, liveParams[2]); gl.uniform1f(uRipple, liveParams[8]); gl.uniform1f(uScatter, liveParams[15]);
+      gl.uniform1f(uHeat, liveParams[6]); gl.uniform1f(uBright, liveParams[10]);
+      gl.uniform3f(uColor1, r1/255, g1/255, b1/255); gl.uniform3f(uColor2, 0.506, 0.549, 0.973);
       gl.drawArrays(gl.POINTS, 0, COUNT);
     };
   } else {
-    // Graceful Canvas2D fallback if WebGL2 is unavailable
     const ctx = canvas.getContext('2d');
     renderOrb = (t) => {
       ctx.clearRect(0, 0, canvas.width, canvas.height);
       const cx = canvas.width / 2, cy = canvas.height / 2;
-      const r = 110 + Math.sin(t * 2.5) * 6 + liveParams[6] * 18;
+      const r = 100 + Math.sin(t * 2.5) * 6 + liveParams[6] * 16;
       const g = ctx.createRadialGradient(cx, cy, 8, cx, cy, r);
-      g.addColorStop(0, '#FFFFFF');
-      g.addColorStop(0.35, accentHex);
-      g.addColorStop(1, 'rgba(9,13,22,0)');
-      ctx.fillStyle = g;
-      ctx.beginPath(); ctx.arc(cx, cy, r, 0, Math.PI * 2); ctx.fill();
+      g.addColorStop(0, '#FFFFFF'); g.addColorStop(0.35, accentHex); g.addColorStop(1, 'rgba(9,13,22,0)');
+      ctx.fillStyle = g; ctx.beginPath(); ctx.arc(cx, cy, r, 0, Math.PI * 2); ctx.fill();
     };
   }
 
   let lastTs = performance.now();
   const loop = (now) => {
-    const dt = Math.min(0.25, Math.max(0.001, (now - lastTs) / 1000));
-    lastTs = now;
+    const dt = Math.min(0.25, Math.max(0.001, (now - lastTs) / 1000)); lastTs = now;
     const tgt = ORB_PARAMS[targetState] || ORB_PARAMS.idle;
     const k = 1 - Math.exp(-dt / 0.32);
     for (let i = 0; i < liveParams.length; i++) liveParams[i] += (tgt[i] - liveParams[i]) * k;
@@ -481,7 +526,6 @@
   };
   requestAnimationFrame(loop);
 
-  // Host <-> JS API
   const applyAccent = (hex) => {
     accentHex = hex || '#38BDF8';
     document.documentElement.style.setProperty('--accent', accentHex);
@@ -496,6 +540,17 @@
       document.getElementById('nowState').textContent = data.statusLabel;
     }
     if (typeof data.compact === 'boolean') document.body.classList.toggle('compact', data.compact);
+    if (typeof data.recording === 'boolean') {
+      const m = document.getElementById('btnMic');
+      m.classList.toggle('recording', data.recording);
+      m.textContent = data.recording ? '⏹' : '🎙';
+      if (data.recording) showVoiceCaption('Listening… speak now', '🎙 RECORDING');
+    }
+    if (typeof data.voiceTranscript === 'string') {
+      if (data.voiceTranscript.length > 0) showVoiceCaption(data.voiceTranscript, '🎙 HEARD YOU SAY');
+      else if (!data.recording) showVoiceCaption('', '');
+    }
+    if (typeof data.handsFree === 'boolean') document.getElementById('btnHandsFree').classList.toggle('active', data.handsFree);
     if (typeof data.sensitive === 'boolean') {
       document.getElementById('sensitiveTag').style.display = data.sensitive ? 'inline' : 'none';
       document.getElementById('transcriptBody').classList.toggle('no-copy', data.sensitive);
@@ -511,6 +566,8 @@
     if (data.model) {
       document.getElementById('sysModel').textContent = data.model;
       document.getElementById('hdrMeta').textContent = `Model: ${data.model} · MCP: ${data.mcpTools || 12} tools · WDA: Active`;
+      const sel = document.getElementById('modelSelect');
+      if (sel && sel.value !== data.model) sel.value = data.model;
     }
     if (typeof data.tokens === 'number') document.getElementById('sysTokens').textContent = data.tokens.toLocaleString();
     if (data.health) document.getElementById('healthBadge').textContent = data.health.toUpperCase();
@@ -522,25 +579,52 @@
       document.getElementById('qWkVal').textContent = `${data.qWk.toFixed(0)}%`;
       document.getElementById('qWkBar').style.width = `${Math.max(0, Math.min(100, data.qWk))}%`;
     }
-    if (Array.isArray(data.transcript)) {
-      const box = document.getElementById('transcriptBody');
-      box.innerHTML = '';
-      if (data.transcript.length === 0) {
-        box.innerHTML = '<div class="msg-text" style="color:var(--muted);">Ready.</div>';
+    if (data.approval) {
+      const b = document.getElementById('approvalBanner');
+      if (data.approval.visible) {
+        document.getElementById('approvalText').textContent = data.approval.reason || 'Approval required';
+        document.getElementById('btnApprTask').style.display = data.approval.allowTask ? 'inline-block' : 'none';
+        document.getElementById('btnApprSession').style.display = data.approval.allowSession ? 'inline-block' : 'none';
+        b.classList.add('show');
       } else {
-        for (const item of data.transcript) {
-          const wrap = document.createElement('div');
-          const r = document.createElement('div');
-          r.className = 'msg-role' + (item.role === 'YOU' ? ' user' : '');
-          r.textContent = item.role;
-          const t = document.createElement('div');
-          t.className = 'msg-text';
-          t.textContent = item.text;
-          wrap.append(r, t);
-          box.append(wrap);
-        }
-        box.scrollTop = box.scrollHeight;
+        b.classList.remove('show');
       }
+    }
+    if (Array.isArray(data.transcript) || typeof data.liveThought === 'string') {
+      const box = document.getElementById('transcriptBody');
+      if (Array.isArray(data.transcript)) {
+        box.innerHTML = '';
+        if (data.transcript.length === 0 && !data.liveThought) {
+          box.innerHTML = '<div class="msg-text" style="color:var(--muted);">Ready.</div>';
+        } else {
+          for (const item of data.transcript) {
+            const wrap = document.createElement('div');
+            const r = document.createElement('div');
+            r.className = 'msg-role' + (item.role === 'YOU' ? ' user' : '');
+            r.textContent = item.role;
+            const t = document.createElement('div');
+            t.className = 'msg-text';
+            t.textContent = item.text;
+            wrap.append(r, t);
+            box.append(wrap);
+          }
+        }
+      }
+      const prevThought = document.getElementById('liveThoughtNode');
+      if (prevThought) prevThought.remove();
+      if (data.liveThought) {
+        const wrap = document.createElement('div');
+        wrap.id = 'liveThoughtNode';
+        const r = document.createElement('div');
+        r.className = 'msg-role thought';
+        r.textContent = '💭 PILOT THINKING';
+        const t = document.createElement('div');
+        t.className = 'msg-text thought-box';
+        t.textContent = data.liveThought;
+        wrap.append(r, t);
+        box.append(wrap);
+      }
+      box.scrollTop = box.scrollHeight;
     }
     if (Array.isArray(data.actions)) {
       const renderList = (el) => {
@@ -564,7 +648,6 @@
     }
   };
 
-  // UI Wireup
   const sendPrompt = () => {
     const inp = document.getElementById('cmdInput');
     const txt = inp.value.trim();
@@ -574,13 +657,26 @@
   };
   document.getElementById('btnSend').onclick = sendPrompt;
   document.getElementById('cmdInput').addEventListener('keydown', e => { if (e.key === 'Enter') sendPrompt(); });
+  document.getElementById('modelSelect').onchange = (e) => post('set_model', { model: e.target.value });
+  document.getElementById('btnNew').onclick = () => post('new_session');
+  document.getElementById('btnMemory').onclick = () => post('open_memory');
+  document.getElementById('btnRefreshQuota').onclick = () => post('refresh_quota');
   document.getElementById('btnStop').onclick = () => post('stop');
   document.getElementById('btnMic').onclick = () => post('ptt');
-  document.getElementById('btnVoice').onclick = () => post('ptt');
+  document.getElementById('btnHandsFree').onclick = () => post('toggle_handsfree');
   document.getElementById('btnVision').onclick = () => post('toggle_visual');
   document.getElementById('btnSensitive').onclick = () => post('toggle_sensitive');
   document.getElementById('btnAutoAllow').onclick = () => post('toggle_auto');
   document.getElementById('btnCollapse').onclick = () => post('collapse');
+
+  const sendApproval = (decision) => {
+    document.getElementById('approvalBanner').classList.remove('show');
+    post('approval_decision', { decision });
+  };
+  document.getElementById('btnApprAllow').onclick = () => sendApproval('allow');
+  document.getElementById('btnApprTask').onclick = () => sendApproval('task');
+  document.getElementById('btnApprSession').onclick = () => sendApproval('session');
+  document.getElementById('btnApprDeny').onclick = () => sendApproval('deny');
 
   const settingsDrawer = document.getElementById('settingsDrawer');
   const activityDrawer = document.getElementById('activityDrawer');
