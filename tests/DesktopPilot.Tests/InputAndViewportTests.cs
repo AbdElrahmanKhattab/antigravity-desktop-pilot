@@ -362,4 +362,59 @@ public sealed class InputAndViewportTests
 
         if (Directory.Exists(tempDir)) Directory.Delete(tempDir, true);
     }
+
+    [Fact]
+    public async Task McpBridge_KeyBurst_With_ObserveAfter_Returns_Fresh_Uia_In_Single_Call()
+    {
+        var tempDir = Path.Combine(Path.GetTempPath(), $"dp-kb-obs-{Guid.NewGuid():N}");
+        var backend = new Phase1FakeBackend
+        {
+            OnForward = (tool, _) => tool == "look"
+                ? new JsonObject
+                {
+                    ["jsonrpc"] = "2.0",
+                    ["result"] = new JsonObject
+                    {
+                        ["structuredContent"] = new JsonObject
+                        {
+                            ["hwnd"] = 888,
+                            ["elements"] = new JsonArray(
+                                new JsonObject { ["index"] = 10, ["role"] = "Text", ["name"] = "Score 64", ["bounds"] = new JsonArray(100, 100, 80, 24) })
+                        },
+                        ["content"] = new JsonArray(new JsonObject { ["type"] = "text", ["text"] = "[10] Text \"Score 64\" | Tiles: 4, 8, 16, 32" })
+                    }
+                }
+                : new JsonObject { ["jsonrpc"] = "2.0", ["result"] = new JsonObject() }
+        };
+
+        var injector = new FakeKeyBurstInjector();
+        await using var server = new McpBridgeServer(backend, new SafetyPolicy { AllowGuardedForeground = true }, new AuditLogger(tempDir), keyBurstInjector: injector);
+        server.ConfirmIrreversibleAsync = (_, _) => Task.FromResult(true);
+
+        var resp = await server.ProcessJsonRpcAsync(new JsonObject
+        {
+            ["jsonrpc"] = "2.0",
+            ["id"] = 1,
+            ["method"] = "tools/call",
+            ["params"] = new JsonObject
+            {
+                ["name"] = "key_burst",
+                ["arguments"] = new JsonObject
+                {
+                    ["window"] = 888,
+                    ["keys"] = new JsonArray("down", "left"),
+                    ["observe_after"] = true,
+                    ["within"] = 330
+                }
+            }
+        }, CancellationToken.None);
+
+        Assert.Null(resp!["error"]);
+        var text = resp["result"]!["content"]![0]!["text"]!.GetValue<string>();
+        Assert.Contains("sent=2/2", text);
+        Assert.Contains("[UIA_AFTER]", text);
+        Assert.Contains("Score 64", text);
+
+        if (Directory.Exists(tempDir)) Directory.Delete(tempDir, true);
+    }
 }

@@ -1594,7 +1594,7 @@ public sealed class McpBridgeServer : IAsyncDisposable
         int delayMs = Math.Clamp(targs?["delay_ms"]?.GetValue<int?>() ?? 65, 40, 250);
 
         if (WindowRectResolver?.Invoke(hwnd) is { W: > 0, H: > 0 } wrect)
-            OverlayIntentRaised?.Invoke(new OverlayIntent($"key_burst ({keys.Count} keys)", wrect.X, wrect.Y, wrect.W, wrect.H));
+            SafeRaiseOverlayIntent(new OverlayIntent($"key_burst ({keys.Count} keys)", wrect.X, wrect.Y, wrect.W, wrect.H, StepNumber: NextTurnStep(), Verb: "key", Mood: CursorMood.Acting));
 
         _audit.Log("mcp_tool_call", new JsonObject { ["tool"] = "key_burst", ["hwnd"] = hwnd, ["count"] = keys.Count, ["delay_ms"] = delayMs });
         var res = await _keyBurstInjector.SendBurstAsync(hwnd, keys, delayMs, () => IsStopped, ct);
@@ -1602,7 +1602,41 @@ public sealed class McpBridgeServer : IAsyncDisposable
         if (!string.IsNullOrWhiteSpace(res.Error))
             return ErrorResp(idNode, -32003, res.Error);
 
-        return TextContentResp(idNode, $"key_burst: sent={res.KeysSent}/{keys.Count} focusAborted={res.AbortedByFocusChange} stopAborted={res.AbortedByStop}");
+        var summary = $"key_burst: sent={res.KeysSent}/{keys.Count} focusAborted={res.AbortedByFocusChange} stopAborted={res.AbortedByStop}";
+
+        bool observeAfter = targs?["observe_after"]?.GetValue<bool?>() == true ||
+                            targs?["within"] is not null ||
+                            !string.IsNullOrWhiteSpace(targs?["query"]?.GetValue<string?>());
+
+        if (observeAfter && !res.AbortedByStop && !res.AbortedByFocusChange && hwnd > 0)
+        {
+            var lookArgs = new JsonObject
+            {
+                ["window"] = hwnd,
+                ["show"] = "elements",
+                ["max_elements"] = Math.Clamp(targs?["max_elements"]?.GetValue<int?>() ?? 35, 10, 60)
+            };
+            if (TryGetInt(targs?["within"]) is int withinIdx && withinIdx > 0)
+                lookArgs["within"] = withinIdx;
+            if (targs?["query"]?.GetValue<string?>() is string q && !string.IsNullOrWhiteSpace(q))
+                lookArgs["query"] = q;
+
+            var lookResp = await _backend.ForwardRequestAsync("tools/call", new JsonObject
+            {
+                ["name"] = "look",
+                ["arguments"] = lookArgs
+            }, new JsonObject { ["internal_burst_obs"] = true }, ct);
+
+            CacheElementBounds(lookResp);
+            var obsText = ExtractTextFromContent(lookResp);
+            if (!string.IsNullOrWhiteSpace(obsText))
+            {
+                var trimmed = obsText.Length > 2400 ? obsText[..2400] + "…" : obsText;
+                return TextContentResp(idNode, $"{summary}\n[UIA_AFTER]\n{trimmed}");
+            }
+        }
+
+        return TextContentResp(idNode, summary);
     }
 
     private async Task<JsonObject> HandleRepeatUntilAsync(JsonNode idNode, JsonObject? targs, CancellationToken ct)
@@ -1962,7 +1996,7 @@ public sealed class McpBridgeServer : IAsyncDisposable
     private static JsonObject BuildKeyBurstToolSchema() => new()
     {
         ["name"] = "key_burst",
-        ["description"] = "Send a fast focus-guarded sequence of safe navigation/game keys (up, down, left, right, space, tab, pageup, pagedown, home, end, w, a, s, d) directly to a target window (~65ms/key).",
+        ["description"] = "Send a fast focus-guarded sequence of safe navigation/game keys (up, down, left, right, space, tab, pageup, pagedown, home, end, w, a, s, d) directly to a target window (~65ms/key). Pass observe_after=true (optionally with within or query) to receive fresh UIA state in the same call without an extra look round-trip.",
         ["inputSchema"] = new JsonObject
         {
             ["type"] = "object",
@@ -1972,7 +2006,11 @@ public sealed class McpBridgeServer : IAsyncDisposable
             {
                 ["window"] = new JsonObject { ["type"] = "integer" },
                 ["keys"] = new JsonObject { ["type"] = "array", ["items"] = new JsonObject { ["type"] = "string" } },
-                ["delay_ms"] = new JsonObject { ["type"] = "integer" }
+                ["delay_ms"] = new JsonObject { ["type"] = "integer" },
+                ["observe_after"] = new JsonObject { ["type"] = "boolean", ["description"] = "If true, immediately reads compact UIA elements after the burst and returns them in the same response." },
+                ["within"] = new JsonObject { ["type"] = "integer", ["description"] = "Optional UIA container index to scope the post-burst UIA read-back (e.g. game board container)." },
+                ["query"] = new JsonObject { ["type"] = "string", ["description"] = "Optional UIA filter query for post-burst read-back." },
+                ["max_elements"] = new JsonObject { ["type"] = "integer", ["description"] = "Max UIA elements returned when observe_after is true (10..60, default 35)." }
             }
         }
     };
