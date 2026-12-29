@@ -92,7 +92,9 @@ public sealed class WhisperNetVoiceProvider : IVoiceInputProvider, IDisposable
             }
 
             var result = sb.ToString().Trim();
-            return string.IsNullOrWhiteSpace(result) ? null : result;
+            if (string.IsNullOrWhiteSpace(result) || VoiceTranscriptGuard.IsLikelyHallucination(result))
+                return null;
+            return result;
         }
         finally
         {

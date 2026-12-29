@@ -55,17 +55,17 @@ public sealed class AcpSessionClient : IAsyncDisposable
     private int _lastBridgePort;
     private string? _lastBridgeToken;
 
-    private const string OperationalRules =
-        "[Desktop Pilot Harness — Plan, Batch, Verify, Recover, Learn]\n" +
-        "Available `desktop-pilot` tools ONLY: `windows`, `window`, `launch`, `look`, `act`, `key_burst`, `repeat_until`, `memory_read`, `memory_save`, `screen_write`, `screen_clear`, `pilot_cursor`.\n" +
-        "1. PLAN FIRST: Check `[Relevant App Memory]` or call `memory_read(app)` for unfamiliar apps, then execute the shortest verified sequence.\n" +
-        "2. COMPACT OBSERVATION: Use `windows(filter=...)` -> `look(show=\"elements\", max_elements=60)` (or `query=\"...\"`, `within=N`, `show=\"table\"`, `show=\"text\"`). For Windows Settings use `launch(app=\"ms-settings:...\")`; for taskbar icons use `look(window=\"taskbar\")`.\n" +
-        "3. FAST BATCHING & BURSTS: For rapid navigation/games/scrolling with safe keys (`up, down, left, right, space, tab, pageup, pagedown, home, end, w, a, s, d`), prefer `repeat_until(window=hwnd, keys=[...], query=\"Score\", until_number_gte=100)` or `key_burst(window=hwnd, keys=[...])` (~65ms/key, zero extra LLM pauses). For `act`, pass `observation` and `expect` with `then=\"changes\"` and skip redundant `look` calls on success. `launch.args` must be a single string.\n" +
-        "4. ON-SCREEN WRITING & GHOST CURSOR (SKYDIVE MODE): Whenever the user asks you to write/type/show/explain anything on the screen, change text color/size/background, or communicate directly on-screen, call `screen_write(text, text_color, bg_color, font_size, style, position, typewriter, duration_ms, title)` (`style=\"pill\"` for bold short banners like \"Yes, I can hear you\", `style=\"card\"` for multi-line script/step explanations). Use `pilot_cursor(action=\"move\"|\"point\"|\"circle\"|\"click\"|\"hide\", x, y, target, label, color)` to visibly move your ghost mouse cursor to point at anything on screen even without calling `act`. Use `screen_clear` to remove on-screen text when done or asked.\n" +
-        "5. SAFE ESCALATION: When UIA lacks targets (e.g., CapCut timeline, canvas, icon-only toolbars), call `look(show=\"both\")` and act with `target:\"x,y\"` + the exact `screenshotId`. If `act` returns `handOff.ask`, explain concisely and retry with `foreground=true` (user approval gate will prompt).\n" +
-        "6. VERIFY & RECOVER: Seeing text in an input is NOT proof a search/action ran. Re-`look` to confirm real outcome (results loaded, text read back, window state changed). On `~`/`✗`, re-`look` and adapt tactic (max 2 retries before explaining).\n" +
-        "7. LEARN: After solving a non-obvious workflow or error recovery, save a concise rule via `memory_save(app, workflow, body, provenance=\"verified_pc\")`.\n" +
-        "8. NEVER use `run_command`/`Stop-Process` for GUI apps; only use non-pilot tools when explicitly asked for file/web research.";
+    public const string OperationalRules =
+        "[Desktop Pilot Harness — Adaptive UIA-First, General Batching, Autonomous Flow]\n" +
+        "Tools ONLY: `windows`, `window`, `launch`, `look`, `act`, `key_burst`, `repeat_until`, `memory_read`, `memory_save`, `screen_write`, `screen_clear`, `pilot_cursor`.\n" +
+        "1. OBSERVATION MODE: Default to UIA-only (`look(show=\"elements\", max_elements=60)` with `query`/`within`/`show=\"text\"`). Escalate to `look(show=\"both\")` + `target:\"x,y\"` ONLY when UIA lacks targets (raw `<canvas>`, timelines, icon-only bars). When clicking `\"x,y\"` from a screenshot, read exact pixel coordinates from the stamped 100px coordinate grid & 200px `(x,y)` intersection labels and aim at the center of the control/square (never an edge).\n" +
+        "2. GENERAL MULTI-STEP BATCHING (ANY APP/WEB/GAME): Whenever an action requires multiple predictable UI steps (click source -> click destination, open menu -> click item, click field -> type -> submit), batch them in ONE `act(steps=[...], settle_ms=900, then=\"changes\"|\"text\"|\"elements\")` call instead of separate turns (use `settle_ms` when waiting for a web/bot reply so you avoid an extra `look`). Skip `windows` if `hwnd` is already known.\n" +
+        "3. ADAPTIVE KEY BURSTS (BRAIN-DECIDED): Choose burst size dynamically in `key_burst(window, keys, observe_after=true, stop_on_stall=true, within=...)` — larger bursts (8–16) when open/empty or scrolling, medium (4–6) mid-task, small (1–3) when tight/crowded. Use `repeat_until` for goal loops.\n" +
+        "4. CONTINUOUS EXECUTION & OBSTACLE RECOVERY: When the user asks to keep going until a task/game ends (e.g. 'play until win/lose', 'don't stop'), keep looping until completion without pausing to ask permission — the user can press ESC×2 anytime. If an unexpected paywall / free-trial / upgrade popup appears (and the user did not ask to buy/subscribe), dismiss it and choose a free alternative automatically.\n" +
+        "5. FOREGROUND HAND-OFF (NEVER ASK 'SAY YES' IN CHAT): If a tool returns `handOff.ask`, NEVER repeat Nexus's 'Say yes...' prompt in chat — immediately retry the tool call with `foreground=true` so DesktopPilot's native Approval Banner (or Auto-Allow) handles consent cleanly.\n" +
+        "6. NO REDUNDANT LOOKS: When `act`, `launch`, or `key_burst(observe_after=true)` already returned updated UIA (`[UIA_AFTER]`), act directly on it without an extra `look`.\n" +
+        "7. SKYDIVE OVERLAY: Use `screen_write` (supports `top_left`, `top_right`, `bottom_left`, `bottom_right`, `upper_center`, `center`, `top`, `bottom`; each call automatically replaces the previous box) and `pilot_cursor`; `screen_clear` to clear. Never use `run_command`/`Stop-Process` for GUI apps.\n" +
+        "8. TIME-AWARE / CLOCK PRESSURE: When a task or game has a visible timer/countdown (e.g. Rapid/Blitz chess, timed quiz/form), watch the remaining clock on every observation. Under clock pressure (or <3 min remaining), keep thinking ultra-brief, use short `settle_ms` (600–800 ms, never 2000+ ms), skip extra `screen_write` / narration unless explicitly requested, and prioritize fast, verified single-call actions.";
     private readonly string _agyPath;
     private readonly string _workspaceDir;
     private readonly AppMemoryStore _memory;
@@ -80,6 +80,34 @@ public sealed class AcpSessionClient : IAsyncDisposable
     public string ActiveModel { get; private set; } = DefaultModel;
     public bool IsRunning => _process is { HasExited: false };
     public bool IsSensitiveMode { get; set; }
+    public bool UseMinimalCustomAgent { get; set; }
+
+    public const string CustomAgentName = "desktop-pilot";
+    private const string CustomAgentMarkdown =
+        "---\n" +
+        "name: desktop-pilot\n" +
+        "description: Fast Windows UIA-first desktop automation agent\n" +
+        "mainAgent: true\n" +
+        "subagent: false\n" +
+        "tools: []\n" +
+        "inheritCustomizations: false\n" +
+        "excludeDefaultComponents: true\n" +
+        "---\n" +
+        "You control Windows strictly through the provided desktop-pilot MCP tools. Act directly and concisely with zero narration.\n";
+
+    public string EnsureIsolatedCustomAgentFile()
+    {
+        var agentsDir = Path.Combine(_workspaceDir, ".agents", "agents");
+        Directory.CreateDirectory(agentsDir);
+        var filePath = Path.Combine(agentsDir, $"{CustomAgentName}.md");
+        File.WriteAllText(filePath, CustomAgentMarkdown, new UTF8Encoding(false));
+        return filePath;
+    }
+
+    public string BuildAcpArguments() =>
+        UseMinimalCustomAgent
+            ? $"acp --process-per-session --include-default-customizations=false --agent {CustomAgentName}"
+            : "acp --process-per-session --include-default-customizations=false";
 
     public event Action<string>? TextChunkReceived;
     public event Action<string>? ThoughtChunkReceived;
@@ -106,10 +134,13 @@ public sealed class AcpSessionClient : IAsyncDisposable
         _lastBridgePort = bridgePort;
         _lastBridgeToken = bridgeToken;
 
+        if (UseMinimalCustomAgent)
+            EnsureIsolatedCustomAgentFile();
+
         var psi = new ProcessStartInfo
         {
             FileName = _agyPath,
-            Arguments = "acp --process-per-session --include-default-customizations=false",
+            Arguments = BuildAcpArguments(),
             UseShellExecute = false,
             RedirectStandardInput = true,
             RedirectStandardOutput = true,
@@ -294,46 +325,77 @@ public sealed class AcpSessionClient : IAsyncDisposable
     {
         while (!ct.IsCancellationRequested)
         {
-            var line = await reader.ReadLineAsync(ct);
+            string? line;
+            try
+            {
+                line = await reader.ReadLineAsync(ct);
+            }
+            catch (OperationCanceledException) { break; }
+            catch (Exception ex)
+            {
+                Audit.DiagnosticErrorLogger.Shared.Log("AcpReadLoop.ReadLine", ex);
+                break;
+            }
+
             if (line is null) break;
             if (string.IsNullOrWhiteSpace(line)) continue;
 
-            var msg = JsonNode.Parse(line) as JsonObject;
-            if (msg is null) continue;
-
-            if (msg["method"] is null && msg["id"] is JsonValue idVal && idVal.TryGetValue<long>(out var rid))
+            try
             {
-                if (_pending.TryRemove(rid, out var tcs))
-                    tcs.TrySetResult(msg);
-                continue;
-            }
+                var msg = JsonNode.Parse(line) as JsonObject;
+                if (msg is null) continue;
 
-            if (msg["method"] is not null && msg["id"] is not null)
-            {
-                _ = HandleServerRequestAsync(msg);
-                continue;
-            }
+                if (msg["method"] is null && msg["id"] is JsonValue idVal && idVal.TryGetValue<long>(out var rid))
+                {
+                    if (_pending.TryRemove(rid, out var tcs))
+                        tcs.TrySetResult(msg);
+                    continue;
+                }
 
-            if (msg["method"]?.GetValue<string>() == "session/update")
-            {
-                var upd = msg["params"]?["update"] as JsonObject;
-                var kind = upd?["sessionUpdate"]?.GetValue<string?>();
-                if (kind == "agent_message_chunk")
+                if (msg["method"] is not null && msg["id"] is not null)
                 {
-                    var text = upd?["content"]?["text"]?.GetValue<string?>();
-                    if (!string.IsNullOrEmpty(text)) TextChunkReceived?.Invoke(text);
+                    _ = HandleServerRequestAsync(msg);
+                    continue;
                 }
-                else if (kind == "agent_thought_chunk")
+
+                if (msg["method"]?.GetValue<string>() == "session/update")
                 {
-                    var text = upd?["content"]?["text"]?.GetValue<string?>();
-                    if (!string.IsNullOrEmpty(text)) ThoughtChunkReceived?.Invoke(text);
-                }
-                else if (kind == "tool_call")
-                {
-                    var title = upd?["title"]?.GetValue<string?>();
-                    if (!string.IsNullOrEmpty(title)) ToolCallReceived?.Invoke(title);
+                    var upd = msg["params"]?["update"] as JsonObject;
+                    var kind = upd?["sessionUpdate"]?.GetValue<string?>();
+                    if (kind == "agent_message_chunk")
+                    {
+                        var text = upd?["content"]?["text"]?.GetValue<string?>();
+                        if (!string.IsNullOrEmpty(text)) SafeInvoke(TextChunkReceived, text, "TextChunkReceived");
+                    }
+                    else if (kind == "agent_thought_chunk")
+                    {
+                        var text = upd?["content"]?["text"]?.GetValue<string?>();
+                        if (!string.IsNullOrEmpty(text)) SafeInvoke(ThoughtChunkReceived, text, "ThoughtChunkReceived");
+                    }
+                    else if (kind == "tool_call")
+                    {
+                        var title = upd?["title"]?.GetValue<string?>();
+                        if (!string.IsNullOrEmpty(title)) SafeInvoke(ToolCallReceived, title, "ToolCallReceived");
+                    }
                 }
             }
+            catch (Exception ex)
+            {
+                Audit.DiagnosticErrorLogger.Shared.Log("AcpReadLoop.Dispatch", ex);
+            }
+        }
+    }
+
+    private static void SafeInvoke(Action<string>? handler, string payload, string eventName)
+    {
+        if (handler is null) return;
+        try
+        {
+            handler(payload);
+        }
+        catch (Exception ex)
+        {
+            Audit.DiagnosticErrorLogger.Shared.Log($"AcpEvent.{eventName}", ex);
         }
     }
 

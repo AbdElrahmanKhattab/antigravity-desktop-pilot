@@ -13,6 +13,7 @@ using DesktopPilot.Core.Memory;
 using DesktopPilot.Core.Privacy;
 using DesktopPilot.Core.Safety;
 using DesktopPilot.Core.Settings;
+using DesktopPilot.Core.Ui;
 using DesktopPilot.Core.Voice;
 
 namespace DesktopPilot.App;
@@ -27,6 +28,9 @@ public partial class App : System.Windows.Application
     private TrayController? _tray;
     private ToastNotifier? _toast;
     private MemoryViewerWindow? _memoryViewer;
+    private HudWindow? _hudWindow;
+    private volatile bool _isHudOpen;
+    private readonly HudSessionFeed _hudFeed = new();
     private HotkeyManager? _hotkeys;
     private AuditLogger? _audit;
     private SafetyPolicy? _policy;
@@ -35,13 +39,22 @@ public partial class App : System.Windows.Application
     private UserPreferencesStore? _prefsStore;
     private UserPreferences _prefs = new();
     private SessionQuotaTracker? _quota;
+    private AccountUsageSnapshot? _lastQuotaSnapshot;
+    private double _sessionUsed5h;
+    private double _sessionUsedWeekly;
+    private string _lastDeltaText = "--";
     private TaskAnalyticsStore? _analytics;
     private WhisperNetVoiceProvider? _voice;
     private WinMmAudioRecorder? _recorder;
+    private readonly HandsFreeVoiceEngine _handsFreeEngine = new();
+    private WinMmAudioRecorder? _handsFreeRecorder;
+    private bool _handsFreeActive;
     private bool _isPttBusy;
     private volatile bool _turnActive;
     private Task? _activeTurnTask;
     private StringBuilder? _activeTurnBuffer;
+    private TurnTelemetryRecorder? _activeTurnTelemetry;
+    private DateTimeOffset _lastHudThoughtSyncUtc = DateTimeOffset.MinValue;
     private int _mcpToolCount;
     private int _turnToolCalls;
     private Mutex? _singleInstanceMutex;
@@ -51,11 +64,22 @@ public partial class App : System.Windows.Application
         base.OnStartup(e);
         DispatcherUnhandledException += (_, exArgs) =>
         {
+            var summary = DiagnosticErrorLogger.Shared.Log("AppDispatcher", exArgs.Exception);
             _audit?.Log("ui_unhandled_exception", new System.Text.Json.Nodes.JsonObject { ["error"] = exArgs.Exception.Message });
             _pill?.SetState("Error", "#EF4444", readyForInput: true, isThinkingOrActing: false);
-            _pill?.SetOutput($"UI error: {exArgs.Exception.Message}");
+            _pill?.SetOutput($"UI error: {summary}\nLog: {DiagnosticErrorLogger.Shared.CurrentLogFilePath}");
             _pill?.ShowModal(focusInput: false);
             exArgs.Handled = true;
+        };
+        AppDomain.CurrentDomain.UnhandledException += (_, exArgs) =>
+        {
+            if (exArgs.ExceptionObject is Exception ex)
+                DiagnosticErrorLogger.Shared.Log("AppDomainUnhandled", ex);
+        };
+        TaskScheduler.UnobservedTaskException += (_, exArgs) =>
+        {
+            DiagnosticErrorLogger.Shared.Log("UnobservedTask", exArgs.Exception);
+            exArgs.SetObserved();
         };
 
         if (e.Args.Contains("--doctor"))
@@ -156,6 +180,7 @@ public partial class App : System.Windows.Application
         if (_voice.IsAvailable) _ = _voice.WarmUpAsync();
 
         _overlay = new OverlayWindow();
+        _overlay.DoubleEscStopRequested += TriggerEmergencyStop;
         _overlay.Show();
         _overlay.ClearIntent();
 
@@ -194,6 +219,7 @@ public partial class App : System.Windows.Application
         _pill.SensitiveSessionRequested += async () => await StartSensitiveSessionAsync();
         _pill.EndSensitiveSessionRequested += EndSensitiveSessionAsync;
         _pill.AutoAllowToggleRequested += ToggleAutoAllow;
+        _pill.HudToggleRequested += ToggleHudWindow;
         _pill.MemoryViewerRequested += OpenMemoryViewer;
         _pill.QuotaRefreshRequested += RefreshQuotaPanelAsync;
         _pill.VisualFallbackToggled += enabled => ToggleVisualFallback(enabled);
@@ -220,6 +246,9 @@ public partial class App : System.Windows.Application
             _bridge.LaunchedWindowActivated = WindowFocusHelper.BringToFront;
             _bridge.WindowRectResolver = WindowFocusHelper.TryGetWindowRect;
             _bridge.SensitiveImageCropper = SensitiveImageHelper.CropToScopeInRam;
+            _bridge.VisionImageAnnotator = VisionGridStamper.StampCoordinateGrid;
+            _bridge.ElementFromPointResolver = NativeUiaHelper.TryGetElementAtPoint;
+            _bridge.FrameThumbnailCapturer = FrameThumbnailHelper.Capture16x16Grayscale;
             _bridge.SensitiveSessionPaused += reason => Dispatcher.BeginInvoke(async () =>
             {
                 bool resume = await _pill.RequestSensitiveActionAsync($"Sensitive Session paused: {reason} Click Allow to resume or Deny to end.");
@@ -236,7 +265,13 @@ public partial class App : System.Windows.Application
                     _overlay?.SetScopeBorder(fullRect);
                 }
             });
-            _bridge.OverlayIntentRaised += intent => Dispatcher.BeginInvoke(() => _overlay.ShowIntent(intent));
+            _bridge.OverlayIntentRaised += intent =>
+            {
+                Dispatcher.BeginInvoke(() => _overlay.ShowIntent(intent));
+                _hudFeed.AddAction(string.IsNullOrWhiteSpace(intent.Verb) ? "act" : intent.Verb, intent.Label);
+                _hudWindow?.SetCornerAutoShrink(true);
+                SyncHudState(HudOrbState.Tool, string.IsNullOrWhiteSpace(intent.Verb) ? "PILOT ACTING" : intent.Verb.ToUpperInvariant());
+            };
             _bridge.ScreenWriteRequested += cmd => _overlay.ShowScreenMessage(cmd);
             _bridge.ScreenClearRequested += cmd => _overlay.ClearScreenMessage(cmd.IncludeCursor);
             _bridge.PilotCursorRequested += cmd => _overlay.MovePilotCursor(cmd);
@@ -250,17 +285,36 @@ public partial class App : System.Windows.Application
                 _mcpToolCount = count;
                 _pill.SetFooter($"MCP: Ready ({count} tools) | Visual: {(_policy.AllowGuardedVisualFallback ? "ON" : "OFF")} | Toggle: {_hotkeys.ActiveToggleHotkey} | PTT: {_hotkeys.ActivePttHotkey} | E-Stop: {_hotkeys.ActiveStopHotkey}");
             };
-            _bridge.ConfirmWithLeaseAsync = (_, reason, canLease) => _pill.RequestApprovalDecisionAsync(reason, canLease);
+            _bridge.ToolExecutionMeasured += (toolName, ms) => _activeTurnTelemetry?.RecordToolExecution(toolName, ms);
+            _bridge.ConfirmWithLeaseAsync = (_, reason, canLease) =>
+                _isHudOpen && _hudWindow is { } hud
+                    ? hud.RequestApprovalDecisionAsync(reason, canLease, _sensitiveState?.IsActive == true)
+                    : _pill.RequestApprovalDecisionAsync(reason, canLease);
             _bridge.Start();
 
-            _acp = new AcpSessionClient(memory: _memory);
+            _acp = new AcpSessionClient(memory: _memory)
+            {
+                UseMinimalCustomAgent = ResolveUseMinimalCustomAgent(_prefs.UseMinimalCustomAgent)
+            };
             _acp.TextChunkReceived += chunk =>
             {
+                _activeTurnTelemetry?.MarkFirstModelActivity();
                 if (_activeTurnBuffer is null) return;
                 _activeTurnBuffer.Append(chunk);
                 _pill.SetOutput(_activeTurnBuffer.ToString());
             };
-            _acp.ThoughtChunkReceived += thought => _pill.SetThought(thought);
+            _acp.ThoughtChunkReceived += thought =>
+            {
+                _activeTurnTelemetry?.MarkFirstModelActivity();
+                _pill.SetThought(thought);
+                _hudFeed.SetLiveThought(thought);
+                var now = DateTimeOffset.UtcNow;
+                if ((now - _lastHudThoughtSyncUtc).TotalMilliseconds >= 150)
+                {
+                    _lastHudThoughtSyncUtc = now;
+                    SyncHudState(HudOrbState.Normal, "THINKING");
+                }
+            };
             _acp.ToolCallReceived += title =>
             {
                 if (title.Contains(".gemini/antigravity-cli", StringComparison.OrdinalIgnoreCase) ||
@@ -268,10 +322,17 @@ public partial class App : System.Windows.Application
                 {
                     return;
                 }
+                _activeTurnTelemetry?.MarkFirstModelActivity();
+                _activeTurnTelemetry?.RecordLlmWaitGap();
                 _turnToolCalls++;
                 var shortTitle = title.Replace("MCP Tool ", "");
                 _pill.AddStepChip(shortTitle);
                 _pill.SetState($"Acting: {shortTitle}", "#38BDF8", readyForInput: false, isThinkingOrActing: true);
+                if (shortTitle is "launch" or "windows" or "window" or "look" or "act" or "key_burst" or "repeat_until")
+                {
+                    _hudWindow?.SetCornerAutoShrink(true);
+                }
+                SyncHudState(HudOrbState.Tool, $"ACTING: {shortTitle.ToUpperInvariant()}");
             };
             _acp.PermissionRequested += async req =>
             {
@@ -344,6 +405,7 @@ public partial class App : System.Windows.Application
 
         try
         {
+            StopHandsFreeVoiceAndWipe();
             _bridge.SetSessionAutoAllow(false);
             _acp.IsSensitiveMode = true;
             await _acp.ResetSessionAsync();
@@ -351,6 +413,8 @@ public partial class App : System.Windows.Application
             _quota?.ResetSession();
             _audit.BeginSensitiveSession();
             _sensitiveState.Start(scope);
+            _hudFeed.SetSensitiveMode(true);
+            SyncHudState(HudOrbState.Idle, "SENSITIVE STANDBY");
             _overlay.SetScopeBorder(scope.Rect);
             _pill.SetSensitiveMode(true);
             _pill.SetState("Sensitive", "#A855F7", readyForInput: true, isThinkingOrActing: false);
@@ -367,8 +431,11 @@ public partial class App : System.Windows.Application
 
     private async Task EndSensitiveSessionAsync()
     {
+        StopHandsFreeVoiceAndWipe();
         var sensitiveSessionId = _acp?.SessionId;
         _bridge?.EndSensitiveSessionAndClear();
+        _hudFeed.SetSensitiveMode(false);
+        SyncHudState(HudOrbState.Idle, "STANDBY");
         _overlay?.SetScopeBorder(null);
         _pill?.SetSensitiveMode(false);
         if (_acp is not null)
@@ -447,6 +514,86 @@ public partial class App : System.Windows.Application
             : "Session Auto-Allow OFF — normal confirmation gates active");
     }
 
+    private async Task<string?> TryRunLocalBrowserFastPathAsync(BrowserFastPathIntent intent, TurnTelemetryRecorder telemetry)
+    {
+        if (_bridge is null || _sensitiveState?.IsActive == true) return null;
+        try
+        {
+            var fpSw = Stopwatch.StartNew();
+            _hudWindow?.SetCornerAutoShrink(true);
+            _pill?.AddStepChip($"fast-open {intent.BrowserApp}");
+            _overlay?.ShowTopStatus($"fast-open {intent.BrowserApp}", CursorMood.Acting, stepNumber: 1, showEscHint: true);
+
+            // Execute through McpBridgeServer so SafetyPolicy, AuditLogger, hwnd resolution, and focus all apply!
+            var launchResp = await _bridge.ProcessJsonRpcAsync(new System.Text.Json.Nodes.JsonObject
+            {
+                ["jsonrpc"] = "2.0",
+                ["id"] = 90001,
+                ["method"] = "tools/call",
+                ["params"] = new System.Text.Json.Nodes.JsonObject
+                {
+                    ["name"] = "launch",
+                    ["arguments"] = new System.Text.Json.Nodes.JsonObject
+                    {
+                        ["app"] = intent.BrowserApp,
+                        ["args"] = intent.Url,
+                        ["wait_s"] = 2
+                    }
+                }
+            }, CancellationToken.None);
+
+            if (launchResp?["error"] is not null) return null;
+
+            var launchText = launchResp?["result"]?["content"]?[0]?["text"]?.GetValue<string?>() ?? "";
+            var m = System.Text.RegularExpressions.Regex.Match(launchText, @"hwnd=(\d+)");
+            if (!m.Success || !long.TryParse(m.Groups[1].Value, out long hwnd) || hwnd <= 0)
+                return null;
+
+            var lookArgs = new System.Text.Json.Nodes.JsonObject
+            {
+                ["window"] = hwnd,
+                ["show"] = "elements",
+                ["max_elements"] = 45
+            };
+            if (!string.IsNullOrWhiteSpace(intent.SearchQuery))
+                lookArgs["query"] = intent.SearchQuery;
+
+            var lookResp = await _bridge.ProcessJsonRpcAsync(new System.Text.Json.Nodes.JsonObject
+            {
+                ["jsonrpc"] = "2.0",
+                ["id"] = 90002,
+                ["method"] = "tools/call",
+                ["params"] = new System.Text.Json.Nodes.JsonObject
+                {
+                    ["name"] = "look",
+                    ["arguments"] = lookArgs
+                }
+            }, CancellationToken.None);
+
+            fpSw.Stop();
+            telemetry.RecordToolExecution("local_browser_fastpath", fpSw.ElapsedMilliseconds);
+            var uiaText = lookResp?["result"]?["content"]?[0]?["text"]?.GetValue<string?>() ?? "";
+            if (uiaText.Length > 2600) uiaText = uiaText[..2600] + "…";
+
+            return $"[PRE_EXECUTED_BROWSER_CONTEXT: DesktopPilot ALREADY opened {intent.BrowserApp} to {intent.Url} locally in {fpSw.ElapsedMilliseconds}ms (hwnd={hwnd}). DO NOT call launch() or windows() again — act directly on the live UIA elements below!]\n{uiaText}";
+        }
+        catch (Exception ex)
+        {
+            DiagnosticErrorLogger.Shared.Log("LocalBrowserFastPath", ex);
+            return null;
+        }
+    }
+
+    private static bool ResolveUseMinimalCustomAgent(bool defaultValue)
+    {
+        var env = Environment.GetEnvironmentVariable("PILOT_CUSTOM_AGENT");
+        if (string.Equals(env, "0", StringComparison.Ordinal) || string.Equals(env, "false", StringComparison.OrdinalIgnoreCase))
+            return false;
+        if (string.Equals(env, "1", StringComparison.Ordinal) || string.Equals(env, "true", StringComparison.OrdinalIgnoreCase))
+            return true;
+        return defaultValue;
+    }
+
     private static bool IsPilotMcpTool(string title) => title is
         "MCP Tool windows" or "MCP Tool window" or "MCP Tool look" or
         "MCP Tool act" or "MCP Tool launch" or "MCP Tool memory_read" or "MCP Tool memory_save" or
@@ -472,6 +619,9 @@ public partial class App : System.Windows.Application
             await _acp.ResetSessionAsync();
             _bridge?.ResetTurnState();
             _quota?.ResetSession();
+            _sessionUsed5h = 0;
+            _sessionUsedWeekly = 0;
+            _lastDeltaText = "--";
             _pill.SetQuotaWarning(false);
             _pill.SetState("Idle", "#38BDF8", readyForInput: true, isThinkingOrActing: false);
             _pill.SetOutput("New session ready.");
@@ -521,6 +671,7 @@ public partial class App : System.Windows.Application
         }
 
         _turnActive = true;
+        _handsFreeEngine.IsPilotBusy = true;
         var tcs = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         _activeTurnTask = tcs.Task;
 
@@ -533,17 +684,28 @@ public partial class App : System.Windows.Application
         _pill.SetThinkingMode();
         _pill.SetBusyMode(true);
         _pill.SetOutput("");
+        _overlay.SetDoubleEscWatch(true);
+        _overlay.ShowCursorThinking(
+            _sensitiveState?.IsActive == true ? "scoped thinking…" : "looking / reading screen",
+            _sensitiveState?.IsActive == true ? CursorMood.Sensitive : CursorMood.Thinking);
+        _hudFeed.AddTranscript("YOU", _sensitiveState?.IsActive == true ? "[Redacted Prompt]" : prompt);
+        SyncHudState(HudOrbState.Normal, "PROCESSING");
 
         var turnSw = Stopwatch.StartNew();
-        var beforeQuotaTask = AgyUsageClient.FetchAsync();
+        var telemetry = new TurnTelemetryRecorder();
+        _activeTurnTelemetry = telemetry;
+        var beforeQuotaTask = AgyUsageClient.FetchAsync(timeoutSeconds: 12);
 
         try
         {
             bool engineCrashed = !_nexusHost.IsRunning || !_acp.IsRunning;
+            var startupSw = Stopwatch.StartNew();
             if (!_nexusHost.IsRunning)
                 await _nexusHost.StartAndWarmAsync();
             if (!_acp.IsRunning)
                 await _acp.ResetSessionAsync();
+            startupSw.Stop();
+            telemetry.MarkAcpStartupFinished(engineCrashed ? startupSw.ElapsedMilliseconds : 0, engineCrashed);
 
             if (engineCrashed && _sensitiveState?.IsActive == true)
             {
@@ -559,14 +721,30 @@ public partial class App : System.Windows.Application
                 prompt = _sensitiveState.Redactor.Redact(prompt, activeScope.RedactionOptions);
             }
 
+            // Local Zero-LLM Browser Fast-Path (strictly disabled in Sensitive Session):
+            // Opens the browser + URL and pre-reads UIA locally (~2s, 0 LLM calls) to skip 3-4 cloud round-trips!
+            if (_sensitiveState?.IsActive != true &&
+                BrowserFastPathParser.TryParse(prompt, out var fastBrowser) &&
+                fastBrowser is not null)
+            {
+                var preContext = await TryRunLocalBrowserFastPathAsync(fastBrowser, telemetry);
+                if (!string.IsNullOrWhiteSpace(preContext))
+                    prompt = $"{preContext}\n\n[User Request]\n{prompt}";
+            }
+
+            prompt = AdhdPromptFormatter.Apply(prompt, _prefs.AdhdModeEnabled);
             var (stopReason, usage) = await _acp.SendPromptAsync(prompt);
             turnSw.Stop();
 
-            var beforeQuota = await beforeQuotaTask;
-            var afterQuota = await AgyUsageClient.FetchAsync();
-            var (d5h, dWk, r5h, rWk) = TaskAnalyticsStore.ComputeQuotaDelta(beforeQuota, afterQuota);
-
             bool inSensitive = _sensitiveState?.IsActive == true;
+            var activeModelId = _acp.ActiveModel;
+            var turnDurationMs = turnSw.ElapsedMilliseconds;
+            var toolCallsThisTurn = _turnToolCalls;
+
+            // Show result & restore Ready state IMMEDIATELY — never block turn end on AgyUsageClient.FetchAsync!
+            _overlay.SetDoubleEscWatch(false);
+            _overlay.ShowTopStatus("done", CursorMood.Done, stepNumber: 0, showEscHint: false);
+            _ = Task.Delay(1600).ContinueWith(_ => _overlay?.HideTopStatus());
             _overlay.ClearIntent();
             _pill.ClearThought();
             _pill.SetBusyMode(false);
@@ -578,36 +756,12 @@ public partial class App : System.Windows.Application
                 _pill.SetState("Idle", "#38BDF8", readyForInput: true, isThinkingOrActing: false);
             var replySummary = _activeTurnBuffer.Length == 0 ? $"Done ({stopReason})." : _activeTurnBuffer.ToString();
             if (_activeTurnBuffer.Length == 0) _pill.SetOutput(replySummary);
-
-            if (_analytics is not null && _sensitiveState?.IsActive != true)
-            {
-                var preview = prompt.Replace('\r', ' ').Replace('\n', ' ').Trim();
-                if (preview.Length > 60) preview = preview[..60];
-                _analytics.Append(new TaskAnalyticsEntry(
-                    DateTime.UtcNow,
-                    _acp.ActiveModel,
-                    preview,
-                    turnSw.ElapsedMilliseconds,
-                    _turnToolCalls,
-                    usage?.InputTokens ?? 0,
-                    usage?.CachedReadTokens ?? 0,
-                    usage?.OutputTokens ?? 0,
-                    usage?.ThoughtTokens ?? 0,
-                    usage?.TotalTokens ?? 0,
-                    d5h,
-                    dWk,
-                    r5h,
-                    rWk,
-                    stopReason));
-                _pill.UpdateModelAnalytics(_analytics.GetModelSummaries());
-            }
-
-            _pill.UpdateAccountQuota(afterQuota);
-            _pill.UpdateTaskDelta(d5h, dWk, turnSw.ElapsedMilliseconds);
-
-            var deltaTag = (d5h.HasValue || dWk.HasValue)
-                ? $" | Δ 5h:-{d5h ?? 0:0.##}% Wk:-{dWk ?? 0:0.##}%"
-                : "";
+            _hudFeed.SetLiveThought("");
+            _hudFeed.SetLiveVoiceTranscript("");
+            _hudFeed.AddTranscript("PILOT", replySummary);
+            _hudWindow?.SetCornerAutoShrink(false);
+            SyncHudState(HudOrbState.Success, "DONE");
+            _ = Task.Delay(1800).ContinueWith(_ => SyncHudState(HudOrbState.Idle, inSensitive ? "SENSITIVE STANDBY" : "STANDBY"));
 
             if (usage is not null && _quota is not null)
             {
@@ -615,13 +769,14 @@ public partial class App : System.Windows.Application
                 var health = _quota.GetContextHealth(_prefs.SessionTokenWarningThreshold);
                 _pill.SetQuotaWarning(health == "Reset Recommended",
                     health == "Reset Recommended" ? $"Session {_quota.SessionTotalTokens:N0} tokens — click + New to reset context" : null);
-                _pill.SetFooter($"{_quota.FormatCompactSummary(_acp.ActiveModel)}{deltaTag} | {health}");
-                _pill.UpdateSessionQuota(_quota, _acp.ActiveModel, _prefs.SessionTokenWarningThreshold);
+                _pill.SetFooter($"{_quota.FormatCompactSummary(activeModelId)} | {turnDurationMs / 1000.0:0.1}s | {health}");
+                _pill.UpdateSessionQuota(_quota, activeModelId, _prefs.SessionTokenWarningThreshold);
             }
-            else if (!string.IsNullOrEmpty(deltaTag))
+            else
             {
-                _pill.SetFooter($"{_acp.ActiveModel} | {turnSw.ElapsedMilliseconds / 1000.0:0.1}s{deltaTag}");
+                _pill.SetFooter($"{activeModelId} | {turnDurationMs / 1000.0:0.1}s");
             }
+
             _pill.ShowModal(focusInput: false);
             if (_prefs.EnableWindowsToasts)
             {
@@ -634,20 +789,91 @@ public partial class App : System.Windows.Application
             {
                 _tray?.ShowBalloon("Desktop Pilot", inSensitive ? "Sensitive task finished." : $"Finished ({stopReason}).");
             }
+
+            // Non-blocking background quota + telemetry analytics persistence
+            var promptCopy = prompt;
+            _ = Task.Run(async () =>
+            {
+                try
+                {
+                    var fetchSw = Stopwatch.StartNew();
+                    var beforeQuota = await beforeQuotaTask;
+                    var afterQuota = await AgyUsageClient.FetchAsync(timeoutSeconds: 12);
+                    fetchSw.Stop();
+                    telemetry.RecordFetchUsage(fetchSw.ElapsedMilliseconds);
+
+                    if (string.IsNullOrWhiteSpace(afterQuota.Error) && afterQuota.Groups.Count > 0)
+                        _lastQuotaSnapshot = afterQuota;
+
+                    var (d5h, dWk, r5h, rWk) = TaskAnalyticsStore.ComputeQuotaDelta(beforeQuota, afterQuota);
+                    if (d5h.HasValue) _sessionUsed5h += d5h.Value;
+                    if (dWk.HasValue) _sessionUsedWeekly += dWk.Value;
+                    if (d5h.HasValue || dWk.HasValue)
+                        _lastDeltaText = $"5h -{d5h ?? 0:0.##}% | Wk -{dWk ?? 0:0.##}%";
+                    var teleSnap = telemetry.Snapshot();
+
+                    if (_analytics is not null && !inSensitive)
+                    {
+                        var preview = promptCopy.Replace('\r', ' ').Replace('\n', ' ').Trim();
+                        if (preview.Length > 60) preview = preview[..60];
+                        _analytics.Append(new TaskAnalyticsEntry(
+                            DateTime.UtcNow,
+                            activeModelId,
+                            preview,
+                            turnDurationMs,
+                            toolCallsThisTurn,
+                            usage?.InputTokens ?? 0,
+                            usage?.CachedReadTokens ?? 0,
+                            usage?.OutputTokens ?? 0,
+                            usage?.ThoughtTokens ?? 0,
+                            usage?.TotalTokens ?? 0,
+                            d5h,
+                            dWk,
+                            r5h,
+                            rWk,
+                            stopReason,
+                            FirstTokenMs: teleSnap.FirstTokenMs,
+                            AcpStartMs: teleSnap.AcpStartMs,
+                            ColdStart: teleSnap.ColdStart,
+                            TotalToolMs: teleSnap.TotalToolMs,
+                            AvgLlmGapMs: teleSnap.AvgLlmGapMs,
+                            FetchUsageMs: teleSnap.FetchUsageMs));
+                        _pill?.UpdateModelAnalytics(_analytics.GetModelSummaries());
+                    }
+
+                    _pill?.UpdateAccountQuota(afterQuota);
+                    _pill?.UpdateTaskDelta(d5h, dWk, turnDurationMs);
+                    SyncHudState(HudOrbState.Idle, inSensitive ? "SENSITIVE STANDBY" : "STANDBY", afterQuota);
+                }
+                catch (Exception bgEx)
+                {
+                    DiagnosticErrorLogger.Shared.Log("BackgroundUsageFetch", bgEx);
+                }
+            });
         }
         catch (Exception ex)
         {
+            var summary = DiagnosticErrorLogger.Shared.Log("HandlePromptAsync", ex);
+            _overlay.SetDoubleEscWatch(false);
+            _overlay.HideTopStatus();
             _overlay.ClearIntent();
             _pill.ClearThought();
             _pill.SetBusyMode(false);
             _pill.SetState("Error", "#EF4444", readyForInput: true, isThinkingOrActing: false);
-            _pill.SetOutput(ex.Message);
+            _pill.SetOutput($"{ex.Message}\n\n[Diagnostic Log: {DiagnosticErrorLogger.Shared.CurrentLogFilePath}]");
             _pill.ShowModal(focusInput: false);
+            _hudFeed.AddTranscript("ERROR", summary);
+            _hudWindow?.SetCornerAutoShrink(false);
+            SyncHudState(HudOrbState.Error, "ERROR");
         }
         finally
         {
             _activeTurnBuffer = null;
+            _activeTurnTelemetry = null;
             _turnActive = false;
+            _handsFreeEngine.IsPilotBusy = false;
+            if (_handsFreeActive)
+                _handsFreeEngine.OpenFollowUpWindow(DateTimeOffset.UtcNow);
             tcs.TrySetResult();
         }
     }
@@ -665,14 +891,19 @@ public partial class App : System.Windows.Application
             {
                 _pill.SetRecordingMode(false);
                 _pill.SetState("Transcribing…", "#818CF8", readyForInput: false, isThinkingOrActing: true);
+                SyncHudState(HudOrbState.Normal, "TRANSCRIBING…");
                 using var wav = _recorder.StopAndBuildWav();
                 var text = _voice is not null ? await _voice.TranscribeWavStreamAsync(wav) : null;
                 if (!string.IsNullOrWhiteSpace(text))
                 {
+                    _hudFeed.SetLiveVoiceTranscript(text);
+                    SyncHudState(HudOrbState.Wake, "VOICE RECEIVED");
                     await HandlePromptAsync(text);
                 }
                 else
                 {
+                    _hudFeed.SetLiveVoiceTranscript("");
+                    SyncHudState(HudOrbState.Idle, "STANDBY");
                     _pill.SetState("Idle", "#38BDF8", readyForInput: true, isThinkingOrActing: false);
                     _pill.SetOutput("No speech detected.");
                     _pill.ShowModal(focusInput: false);
@@ -710,6 +941,7 @@ public partial class App : System.Windows.Application
             _recorder ??= new WinMmAudioRecorder();
             _recorder.Start();
             _pill.SetRecordingMode(true);
+            SyncHudState(HudOrbState.Listen, "LISTENING…");
         }
         catch (Exception ex)
         {
@@ -755,12 +987,187 @@ public partial class App : System.Windows.Application
                         ? "⚡ Session Auto-Allow ON — permission prompts will be skipped for this session (resets on /new, Ctrl+Alt+F12, or exit)."
                         : "Session Auto-Allow OFF — normal confirmation gates restored.");
                 break;
+            case SlashCommandKind.ToggleHud:
+                ToggleHudWindow();
+                break;
+            case SlashCommandKind.ToggleHandsFree:
+                ToggleHandsFreeVoice();
+                break;
+            case SlashCommandKind.OpenLogs:
+                try
+                {
+                    Directory.CreateDirectory(DiagnosticErrorLogger.Shared.LogDirectory);
+                    Process.Start(new ProcessStartInfo("explorer.exe", DiagnosticErrorLogger.Shared.LogDirectory) { UseShellExecute = true });
+                }
+                catch { }
+                _pill.SetOutput($"Logs folder: {DiagnosticErrorLogger.Shared.LogDirectory}\nError log: {DiagnosticErrorLogger.Shared.CurrentLogFilePath}\nErrors this run: {DiagnosticErrorLogger.Shared.ErrorCount}\nLast error: {DiagnosticErrorLogger.Shared.LastErrorSummary ?? "None"}");
+                _pill.ShowModal(focusInput: false);
+                break;
             case SlashCommandKind.ClearOutput:
                 _pill.ClearStepChips();
                 _pill.ClearThought();
+                _hudFeed.Clear();
+                SyncHudState(HudOrbState.Idle, "STANDBY");
                 _overlay?.ClearAllVisuals();
                 _pill.SetOutput("Cleared.");
                 break;
+        }
+    }
+
+    private void ToggleHudWindow()
+    {
+        Dispatcher.Invoke(() =>
+        {
+            if (_hudWindow is { IsLoaded: true })
+            {
+                if (_hudWindow.IsVisible)
+                {
+                    _hudWindow.Hide();
+                }
+                else
+                {
+                    _hudWindow.Show();
+                    _hudWindow.Activate();
+                    SyncHudState(HudOrbState.Idle, _sensitiveState?.IsActive == true ? "SENSITIVE STANDBY" : "STANDBY");
+                }
+                return;
+            }
+
+            _hudWindow = new HudWindow();
+            _hudWindow.HudActiveChanged += active =>
+            {
+                _isHudOpen = active;
+                _pill?.SetHudDockMode(active);
+            };
+            _hudWindow.PromptSubmitted += async txt =>
+            {
+                _hudFeed.SetLiveVoiceTranscript("");
+                await HandlePromptAsync(txt);
+            };
+            _hudWindow.ModelChanged += async modelId =>
+            {
+                _prefs = _prefs with { SelectedModel = modelId };
+                _prefsStore?.Save(_prefs);
+                _pill?.SelectModelById(modelId);
+                if (_acp is not null) await _acp.SetModelAsync(modelId);
+                SyncHudState(HudOrbState.Idle, "STANDBY");
+            };
+            _hudWindow.NewSessionRequested += async () =>
+            {
+                await ResetSessionAsync();
+                _hudFeed.Clear();
+                SyncHudState(HudOrbState.Idle, "STANDBY");
+            };
+            _hudWindow.MemoryViewerRequested += OpenMemoryViewer;
+            _hudWindow.QuotaRefreshRequested += async () =>
+            {
+                var snap = await AgyUsageClient.FetchAsync();
+                _pill?.UpdateAccountQuota(snap);
+                SyncHudState(HudOrbState.Idle, "STANDBY", snap);
+            };
+            _hudWindow.StopRequested += TriggerEmergencyStop;
+            _hudWindow.ClearOverlayRequested += () => _overlay?.ClearAllVisuals();
+            _hudWindow.PttToggleRequested += async () => await TogglePttAsync();
+            _hudWindow.HandsFreeToggleRequested += ToggleHandsFreeVoice;
+            _hudWindow.VisualFallbackToggled += enabled => { ToggleVisualFallback(enabled); SyncHudState(HudOrbState.Idle, "STANDBY"); };
+            _hudWindow.FocusToggled += () => { ToggleBringToFront(); SyncHudState(HudOrbState.Idle, "STANDBY"); };
+            _hudWindow.SensitiveToggleRequested += async () => await StartSensitiveSessionAsync();
+            _hudWindow.AutoAllowToggleRequested += () => { ToggleAutoAllow(); SyncHudState(HudOrbState.Idle, "STANDBY"); };
+            _hudWindow.AdhdModeChanged += enabled =>
+            {
+                _prefs = _prefs with { AdhdModeEnabled = enabled };
+                _prefsStore?.Save(_prefs);
+                SyncHudState(HudOrbState.Idle, "STANDBY");
+            };
+            _hudWindow.AccentHexChanged += hex =>
+            {
+                _prefs = _prefs with { HudAccentHex = hex };
+                _prefsStore?.Save(_prefs);
+                SyncHudState(HudOrbState.Idle, "STANDBY");
+            };
+            _hudWindow.Closed += (_, _) =>
+            {
+                _isHudOpen = false;
+                _hudWindow = null;
+                _pill?.SetHudDockMode(false);
+            };
+            _isHudOpen = true;
+            _hudWindow.Show();
+            _pill?.SetHudDockMode(true);
+            SyncHudState(HudOrbState.Idle, _sensitiveState?.IsActive == true ? "SENSITIVE STANDBY" : "STANDBY");
+            _ = Task.Run(async () =>
+            {
+                var snap = await AgyUsageClient.FetchAsync();
+                SyncHudState(HudOrbState.Idle, _sensitiveState?.IsActive == true ? "SENSITIVE STANDBY" : "STANDBY", snap);
+            });
+        });
+    }
+
+    private void SyncHudState(HudOrbState state, string statusLabel, AccountUsageSnapshot? quotaSnap = null)
+    {
+        if (!_isHudOpen || _hudWindow is not { } hud) return;
+        try
+        {
+            bool sensitive = _sensitiveState?.IsActive == true;
+            var snap = OrbStateMapper.BuildSnapshot(state, sensitive, _prefs.HudAccentHex);
+
+            var transcript = _hudFeed.GetTranscript()
+                .Select(t => new { role = t.Role, text = t.Text })
+                .ToArray();
+            var actions = _hudFeed.GetActions()
+                .Take(25)
+                .Select(a => new { tool = a.ToolName, summary = a.Summary, time = a.TimestampUtc.ToLocalTime().ToString("HH:mm:ss") })
+                .ToArray();
+
+            double? q5h = null;
+            double? qWk = null;
+            var effectiveQuota = (quotaSnap is not null && string.IsNullOrWhiteSpace(quotaSnap.Error) && quotaSnap.Groups.Count > 0)
+                ? quotaSnap
+                : _lastQuotaSnapshot;
+            if (effectiveQuota is not null)
+            {
+                _lastQuotaSnapshot = effectiveQuota;
+                var geminiGroup = effectiveQuota.Groups.FirstOrDefault(g => g.Name.Contains("gemini", StringComparison.OrdinalIgnoreCase))
+                                  ?? effectiveQuota.Groups.FirstOrDefault();
+                if (geminiGroup is not null)
+                {
+                    var b5 = geminiGroup.Buckets.FirstOrDefault(b => b.Window.Contains("5", StringComparison.OrdinalIgnoreCase) || b.Name.Contains("5", StringComparison.OrdinalIgnoreCase));
+                    var bWk = geminiGroup.Buckets.FirstOrDefault(b => b.Window.Contains("week", StringComparison.OrdinalIgnoreCase) || b.Name.Contains("week", StringComparison.OrdinalIgnoreCase));
+                    if (b5 is not null) q5h = b5.RemainingFraction * 100.0;
+                    if (bWk is not null) qWk = bWk.RemainingFraction * 100.0;
+                }
+            }
+
+            hud.PushState(new
+            {
+                orbState = state.ToString().ToLowerInvariant(),
+                accentHex = snap.AccentHex,
+                statusLabel = string.IsNullOrWhiteSpace(statusLabel) ? snap.StatusLabel : statusLabel,
+                sensitive,
+                autoAllow = _bridge?.SessionAutoAllow == true,
+                visualFallback = _policy?.AllowGuardedVisualFallback == true,
+                bringToFront = _bridge?.BringLaunchedAppsToFront == true,
+                adhdMode = _prefs.AdhdModeEnabled,
+                handsFree = _handsFreeActive,
+                recording = _recorder?.IsRecording == true,
+                liveThought = _hudFeed.LiveThought,
+                voiceTranscript = _hudFeed.LiveVoiceTranscript,
+                model = _acp?.ActiveModel ?? _prefs.SelectedModel,
+                mcpTools = _mcpToolCount > 0 ? _mcpToolCount : 12,
+                tokens = _quota?.SessionTotalTokens ?? 0,
+                health = _quota?.GetContextHealth(_prefs.SessionTokenWarningThreshold) ?? "Healthy",
+                q5h,
+                qWk,
+                sessionUsed5h = _sessionUsed5h,
+                sessionUsedWk = _sessionUsedWeekly,
+                lastDeltaText = _lastDeltaText,
+                transcript,
+                actions
+            });
+        }
+        catch (Exception ex)
+        {
+            DiagnosticErrorLogger.Shared.Log("SyncHudState", ex);
         }
     }
 
@@ -832,8 +1239,95 @@ public partial class App : System.Windows.Application
         return okCount == 5;
     }
 
+    private void ToggleHandsFreeVoice()
+    {
+        if (_pill is null) return;
+        if (_handsFreeActive)
+        {
+            StopHandsFreeVoiceAndWipe();
+            _pill.SetOutput("Hands-Free Continuous Voice: OFF (RAM audio buffers wiped).");
+            return;
+        }
+
+        if (_voice is null || !_voice.IsAvailable)
+        {
+            _pill.SetOutput("Local Whisper model not found under vendor/whisper-models/ggml-small-q5_1.bin.");
+            _pill.ShowModal(focusInput: false);
+            return;
+        }
+
+        if (!_handsFreeEngine.TryAcquireMicOwner("hands-free"))
+        {
+            _pill.SetOutput("Microphone is currently in use by Push-to-Talk.");
+            return;
+        }
+
+        try
+        {
+            _handsFreeEngine.StartListening();
+            _handsFreeRecorder ??= new WinMmAudioRecorder();
+            _handsFreeRecorder.PcmChunkCaptured -= OnHandsFreePcmChunk;
+            _handsFreeRecorder.PcmChunkCaptured += OnHandsFreePcmChunk;
+            _handsFreeRecorder.Start();
+            _handsFreeActive = true;
+            _pill.SetState("Hands-Free", "#22D3EE", readyForInput: true, isThinkingOrActing: false);
+            _pill.SetOutput("🎙 Hands-Free Continuous Voice: ON (0.4s pre-buffer, adaptive noise floor, barge-in, RAM-only). Type /handsfree or Ctrl+Alt+F12 to stop.");
+            SyncHudState(HudOrbState.Listen, "HANDS-FREE");
+        }
+        catch (Exception ex)
+        {
+            _handsFreeEngine.ReleaseMicOwner("hands-free");
+            _pill.SetOutput($"Hands-Free mic error: {ex.Message}");
+        }
+    }
+
+    private void OnHandsFreePcmChunk(byte[] chunk, int length)
+    {
+        if (!_handsFreeActive) return;
+        var res = _handsFreeEngine.ProcessPcmChunk(chunk.AsSpan(0, length), DateTimeOffset.UtcNow);
+        if (res.BargeInTriggered && _turnActive)
+        {
+            _ = _acp?.CancelAsync();
+            return;
+        }
+
+        if (res.UtteranceReady && res.WavStream is { } wav)
+        {
+            _ = Task.Run(async () =>
+            {
+                using (wav)
+                {
+                    if (_voice is null) return;
+                    var text = await _voice.TranscribeWavStreamAsync(wav);
+                    if (!string.IsNullOrWhiteSpace(text))
+                    {
+                        _hudFeed.SetLiveVoiceTranscript(text);
+                        SyncHudState(HudOrbState.Wake, "VOICE RECEIVED");
+                        await Dispatcher.InvokeAsync(async () => await HandlePromptAsync(text));
+                    }
+                }
+            });
+        }
+    }
+
+    private void StopHandsFreeVoiceAndWipe()
+    {
+        _handsFreeActive = false;
+        if (_handsFreeRecorder is not null)
+        {
+            _handsFreeRecorder.PcmChunkCaptured -= OnHandsFreePcmChunk;
+            if (_handsFreeRecorder.IsRecording)
+            {
+                using var _ = _handsFreeRecorder.StopAndBuildWav();
+            }
+        }
+        _handsFreeEngine.WipeAllRamBuffers();
+        _handsFreeEngine.ReleaseMicOwner("hands-free");
+    }
+
     private async void TriggerEmergencyStop()
     {
+        StopHandsFreeVoiceAndWipe();
         if (_recorder?.IsRecording == true)
         {
             using var _ = _recorder.StopAndBuildWav();
@@ -860,10 +1354,13 @@ public partial class App : System.Windows.Application
         {
             await EndSensitiveSessionAsync();
         }
+        StopHandsFreeVoiceAndWipe();
         _hotkeys?.Dispose();
         _tray?.Dispose();
         _recorder?.Dispose();
+        _handsFreeRecorder?.Dispose();
         _voice?.Dispose();
+        _hudWindow?.Close();
         _overlay?.Close();
         _pill?.Close();
         if (_acp is not null) await _acp.DisposeAsync();
@@ -964,7 +1461,10 @@ public partial class App : System.Windows.Application
         int targetHwnd = new WindowInteropHelper(smokeWin).Handle.ToInt32();
         try
         {
-            await using var acp = new AcpSessionClient(workspaceDir: Path.Combine(tempDir, "acp"), memory: memory);
+            await using var acp = new AcpSessionClient(workspaceDir: Path.Combine(tempDir, "acp"), memory: memory)
+            {
+                UseMinimalCustomAgent = ResolveUseMinimalCustomAgent(defaultValue: false)
+            };
             var toolCalls = new List<string>();
             acp.ToolCallReceived += t => toolCalls.Add(t);
             acp.PermissionRequested += req =>
@@ -976,14 +1476,26 @@ public partial class App : System.Windows.Application
                 req.Decision.TrySetResult(opt);
             };
 
-            await acp.StartAsync(ResolveBridgeExePath(), bridge.Port, bridge.AuthToken);
-            var reply = new StringBuilder();
-            acp.TextChunkReceived += c => reply.Append(c);
+            var smokeTele = new TurnTelemetryRecorder(coldStart: true);
+            bridge.ToolExecutionMeasured += (name, ms) => smokeTele.RecordToolExecution(name, ms);
 
+            var startSw = Stopwatch.StartNew();
+            await acp.StartAsync(ResolveBridgeExePath(), bridge.Port, bridge.AuthToken);
+            startSw.Stop();
+            smokeTele.MarkAcpStartupFinished(startSw.ElapsedMilliseconds, wasColdStart: true);
+
+            var reply = new StringBuilder();
+            acp.TextChunkReceived += c => { smokeTele.MarkFirstModelActivity(); reply.Append(c); };
+            acp.ThoughtChunkReceived += _ => smokeTele.MarkFirstModelActivity();
+            acp.ToolCallReceived += _ => { smokeTele.MarkFirstModelActivity(); smokeTele.RecordLlmWaitGap(); };
+
+            var promptSw = Stopwatch.StartNew();
             var (stopReason, usage) = await acp.SendPromptAsync(
                 "Find the window titled 'DesktopPilot Smoke Target' using `windows`, inspect it with `look(show=\"elements\")`, " +
                 "type `PILOT_BRIDGE_OK` into its 'Smoke Text Editor' field in background mode (`then=\"none\"`), " +
                 "and verify via `look(show=\"elements\")` read-back. Reply with `hwnd=<id> verified=<text>`.");
+            promptSw.Stop();
+            var teleSnap = smokeTele.Snapshot();
 
             var auditFiles = Directory.GetFiles(Path.Combine(tempDir, "logs"), "audit-*.jsonl");
             var auditText = auditFiles.Length > 0 ? File.ReadAllText(auditFiles[0]) : "";
@@ -1018,6 +1530,7 @@ public partial class App : System.Windows.Application
 
             bool verified = replyVerified && directReadBackOk && controlTextOk;
             Console.WriteLine($"SMOKE_RESULT: stop={stopReason} wda={wdaOk} toolsListed={toolsListed} hasMcpAudit={hasRealMcpCalls} replyVerified={replyVerified} directReadBack={directReadBackOk} controlTextOk={controlTextOk} verified={verified} tokens={usage?.TotalTokens ?? 0}");
+            Console.WriteLine($"SMOKE_TELEMETRY: acpStartMs={teleSnap.AcpStartMs} promptMs={promptSw.ElapsedMilliseconds} firstTokenMs={teleSnap.FirstTokenMs ?? -1} totalToolMs={teleSnap.TotalToolMs} toolCount={teleSnap.Tools.Count} avgLlmGapMs={teleSnap.AvgLlmGapMs} inTokens={usage?.InputTokens ?? 0} cachedTokens={usage?.CachedReadTokens ?? 0} thoughtTokens={usage?.ThoughtTokens ?? 0} outTokens={usage?.OutputTokens ?? 0}");
             Console.WriteLine($"SMOKE_REPLY: {replyText}");
             if (!verified && !string.IsNullOrWhiteSpace(auditText))
             {

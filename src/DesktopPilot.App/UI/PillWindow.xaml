@@ -191,6 +191,7 @@
                         <ColumnDefinition Width="Auto"/>
                         <ColumnDefinition Width="Auto"/>
                         <ColumnDefinition Width="Auto"/>
+                        <ColumnDefinition Width="Auto"/>
                     </Grid.ColumnDefinitions>
                     <TextBlock x:Name="StateLabel" Text="Idle" Foreground="#F1F5F9" FontFamily="Segoe UI" FontSize="12" FontWeight="SemiBold" VerticalAlignment="Center"/>
                     <ComboBox x:Name="ModelBox" Grid.Column="1" Width="110" Style="{StaticResource DarkComboBoxStyle}" Margin="0,0,4,0" SelectionChanged="ModelBox_SelectionChanged">
@@ -213,11 +214,20 @@
                             Style="{StaticResource PillBtn}" Background="#1E293B" Padding="7,4" Margin="0,0,4,0" FontSize="11" ToolTip="App Memory Viewer"/>
                     <Button x:Name="VisualBtn" Grid.Column="6" Content="👁" Click="VisualBtn_Click"
                             Style="{StaticResource PillBtn}" Background="#0E7490" Padding="7,4" Margin="0,0,4,0" FontSize="11" ToolTip="Visual Fallback: ON (UIA + bounded screenshot)"/>
-                    <Button x:Name="NewBtn" Grid.Column="7" Content="+ New" Click="NewBtn_Click"
+                    <Button x:Name="HudBtn" Grid.Column="7" Content="◎ HUD" Click="HudBtn_Click"
+                            Style="{StaticResource PillBtn}" Padding="9,4" Margin="0,0,4,0" FontSize="10.5" FontWeight="Bold" ToolTip="Open Optional Full-Page Neural HUD (/hud)">
+                        <Button.Background>
+                            <LinearGradientBrush StartPoint="0,0" EndPoint="1,1">
+                                <GradientStop Color="#0284C7" Offset="0"/>
+                                <GradientStop Color="#4F46E5" Offset="1"/>
+                            </LinearGradientBrush>
+                        </Button.Background>
+                    </Button>
+                    <Button x:Name="NewBtn" Grid.Column="8" Content="+ New" Click="NewBtn_Click"
                             Style="{StaticResource PillBtn}" Background="#1E293B" Padding="7,4" Margin="0,0,4,0" FontSize="10.5" ToolTip="Start Fresh Session"/>
-                    <Button x:Name="StopBtn" Grid.Column="8" Content="■ Stop" Click="StopBtn_Click"
+                    <Button x:Name="StopBtn" Grid.Column="9" Content="■ Stop" Click="StopBtn_Click"
                             Style="{StaticResource PillBtn}" Background="#DC2626" Padding="8,4" Margin="0,0,4,0" FontSize="11" FontWeight="SemiBold"/>
-                    <Button x:Name="CollapseBtn" Grid.Column="9" Content="✕" Click="CollapseBtn_Click"
+                    <Button x:Name="CollapseBtn" Grid.Column="10" Content="✕" Click="CollapseBtn_Click"
                             Style="{StaticResource PillBtn}" Background="#1E293B" Padding="7,4" FontSize="11" ToolTip="Collapse to Circle"/>
                 </Grid>
 

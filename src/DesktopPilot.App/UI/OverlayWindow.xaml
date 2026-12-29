@@ -23,19 +23,107 @@
             </Border>
         </Border>
 
-        <!-- Action Target Highlight Box -->
-        <Border x:Name="TargetBox"
+        <!-- Top-of-Screen Glass Status Pill (ESCx2, Reticle, Step, Timer, Scan Line) -->
+        <Border x:Name="TopStatusPillBorder"
                 Visibility="Collapsed"
+                Width="440" Height="44"
+                Background="#EE090D16"
                 BorderBrush="#38BDF8"
-                BorderThickness="2.2"
-                Background="#1A38BDF8"
-                CornerRadius="8">
+                BorderThickness="1.3"
+                CornerRadius="22"
+                ClipToBounds="True">
             <Border.Effect>
-                <DropShadowEffect Color="#38BDF8" BlurRadius="14" ShadowDepth="0" Opacity="0.7"/>
+                <DropShadowEffect x:Name="TopPillShadow" Color="#38BDF8" BlurRadius="18" ShadowDepth="0" Opacity="0.38"/>
             </Border.Effect>
+            <Grid>
+                <Grid Margin="14,0,14,0">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto"/>
+                        <ColumnDefinition Width="Auto"/>
+                        <ColumnDefinition Width="Auto"/>
+                        <ColumnDefinition Width="Auto"/>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="Auto"/>
+                        <ColumnDefinition Width="Auto"/>
+                    </Grid.ColumnDefinitions>
+
+                    <!-- Rotating Reticle -->
+                    <Grid Width="22" Height="22" VerticalAlignment="Center" Margin="0,0,9,0">
+                        <Ellipse x:Name="TopPillReticle"
+                                 Width="20" Height="20"
+                                 Stroke="#38BDF8"
+                                 StrokeThickness="1.8"
+                                 StrokeDashArray="3 2.5"
+                                 RenderTransformOrigin="0.5,0.5">
+                            <Ellipse.RenderTransform>
+                                <RotateTransform x:Name="TopPillReticleRotate" Angle="0"/>
+                            </Ellipse.RenderTransform>
+                        </Ellipse>
+                        <Ellipse x:Name="TopPillDot" Width="6" Height="6" Fill="#38BDF8"/>
+                    </Grid>
+
+                    <TextBlock Grid.Column="1" Text="P I L O T"
+                               Foreground="#F8FAFC" FontFamily="Segoe UI" FontSize="11.5" FontWeight="Bold"
+                               VerticalAlignment="Center" Margin="0,0,10,0"/>
+
+                    <Rectangle Grid.Column="2" Width="1" Height="16" Fill="#334155" VerticalAlignment="Center" Margin="0,0,10,0"/>
+
+                    <TextBlock x:Name="TopPillStepText" Grid.Column="3" Text=""
+                               Foreground="#38BDF8" FontFamily="Consolas" FontSize="12" FontWeight="Bold"
+                               VerticalAlignment="Center" Margin="0,0,7,0"/>
+
+                    <TextBlock x:Name="TopPillStatusText" Grid.Column="4" Text="ready"
+                               Foreground="#E2E8F0" FontFamily="Segoe UI" FontSize="12" FontWeight="Medium"
+                               VerticalAlignment="Center" TextTrimming="CharacterEllipsis" Margin="0,0,8,0"/>
+
+                    <Border x:Name="TopPillEscBadge" Grid.Column="5"
+                            Background="#161F30" BorderBrush="#334155" BorderThickness="1"
+                            CornerRadius="6" Padding="6,2" VerticalAlignment="Center" Margin="0,0,8,0">
+                        <TextBlock Text="ESC×2" Foreground="#94A3B8" FontFamily="Consolas" FontSize="10" FontWeight="SemiBold"/>
+                    </Border>
+
+                    <TextBlock x:Name="TopPillTimerText" Grid.Column="6" Text="0.0s"
+                               Foreground="#94A3B8" FontFamily="Consolas" FontSize="11"
+                               VerticalAlignment="Center" MinWidth="36" TextAlignment="Right"/>
+                </Grid>
+
+                <!-- Animated Bottom Scan Line -->
+                <Canvas Height="2.5" VerticalAlignment="Bottom" ClipToBounds="True">
+                    <Rectangle x:Name="TopPillScanBar" Width="88" Height="2.5" RadiusX="1.2" RadiusY="1.2" Canvas.Left="-88">
+                        <Rectangle.Fill>
+                            <LinearGradientBrush StartPoint="0,0" EndPoint="1,0">
+                                <GradientStop Color="#0038BDF8" Offset="0"/>
+                                <GradientStop x:Name="TopPillScanStop" Color="#38BDF8" Offset="0.5"/>
+                                <GradientStop Color="#0038BDF8" Offset="1"/>
+                            </LinearGradientBrush>
+                        </Rectangle.Fill>
+                    </Rectangle>
+                </Canvas>
+            </Grid>
         </Border>
 
-        <!-- Action Intent Badge -->
+        <!-- Action Target Highlight Box + Animated Target-Lock Corner Brackets -->
+        <Grid x:Name="TargetBox"
+              Visibility="Collapsed"
+              RenderTransformOrigin="0.5,0.5">
+            <Grid.RenderTransform>
+                <ScaleTransform x:Name="TargetLockScale" ScaleX="1" ScaleY="1"/>
+            </Grid.RenderTransform>
+            <Border x:Name="TargetBoxFill"
+                    Background="#1438BDF8"
+                    CornerRadius="6"/>
+            <Canvas x:Name="TargetBracketsCanvas">
+                <Path x:Name="BracketTL" Stroke="#38BDF8" StrokeThickness="2.4" StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
+                <Path x:Name="BracketTR" Stroke="#38BDF8" StrokeThickness="2.4" StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
+                <Path x:Name="BracketBL" Stroke="#38BDF8" StrokeThickness="2.4" StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
+                <Path x:Name="BracketBR" Stroke="#38BDF8" StrokeThickness="2.4" StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
+            </Canvas>
+            <Grid.Effect>
+                <DropShadowEffect x:Name="TargetBoxGlow" Color="#38BDF8" BlurRadius="12" ShadowDepth="0" Opacity="0.65"/>
+            </Grid.Effect>
+        </Grid>
+
+        <!-- Legacy Action Intent Badge (kept for quick top-left target cue) -->
         <Border x:Name="IntentBadge"
                 Visibility="Collapsed"
                 Background="#EC090D16"
@@ -88,11 +176,33 @@
             </StackPanel>
         </Border>
 
-        <!-- Independent Pilot Ghost Cursor Group (Pulse Ring + Pointer + Floating Tag) -->
+        <!-- 14-Point Fading Cursor Arc Flight Trail -->
+        <Canvas x:Name="CursorTrailCanvas" IsHitTestVisible="False"/>
+
+        <!-- Independent Pilot Ghost Cursor Group (Thinking Ring + Ripple + 4 Morphed Shapes + Live Commentary Chip) -->
         <Canvas x:Name="PilotCursorGroup" Visibility="Collapsed" Width="1" Height="1">
+            <Canvas.RenderTransform>
+                <TranslateTransform x:Name="CursorShakeTransform" X="0" Y="0"/>
+            </Canvas.RenderTransform>
+
+            <!-- Rotating Dashed Thinking / Vision Ring -->
+            <Ellipse x:Name="ThinkingRing"
+                     Visibility="Collapsed"
+                     Width="34" Height="34"
+                     Canvas.Left="-17" Canvas.Top="-17"
+                     Stroke="#818CF8"
+                     StrokeThickness="2"
+                     StrokeDashArray="3 2.5"
+                     RenderTransformOrigin="0.5,0.5">
+                <Ellipse.RenderTransform>
+                    <RotateTransform x:Name="ThinkingRingRotate" Angle="0"/>
+                </Ellipse.RenderTransform>
+            </Ellipse>
+
+            <!-- Click / Pulse Ripple -->
             <Ellipse x:Name="CursorRipple"
-                     Width="38" Height="38"
-                     Canvas.Left="-19" Canvas.Top="-19"
+                     Width="40" Height="40"
+                     Canvas.Left="-20" Canvas.Top="-20"
                      Stroke="#38BDF8"
                      StrokeThickness="2.4"
                      Fill="#2238BDF8"
@@ -103,6 +213,7 @@
                 </Ellipse.RenderTransform>
             </Ellipse>
 
+            <!-- Shape 1: Default Dart / Arrow -->
             <Polygon x:Name="GhostCursor"
                      Points="0,0 0,24 6.5,18.5 13,29 17,26.5 10.5,16 19,16"
                      Fill="#38BDF8"
@@ -114,22 +225,96 @@
                 </Polygon.Effect>
             </Polygon>
 
+            <!-- Shape 2: I-Beam (over Edit / Document) -->
+            <Path x:Name="IBeamCursor"
+                  Visibility="Collapsed"
+                  Data="M -5,-10 L 5,-10 M 0,-10 L 0,10 M -5,10 L 5,10"
+                  Stroke="#38BDF8"
+                  StrokeThickness="2.4"
+                  StrokeStartLineCap="Round"
+                  StrokeEndLineCap="Round">
+                <Path.Effect>
+                    <DropShadowEffect Color="#38BDF8" BlurRadius="10" ShadowDepth="0" Opacity="0.85"/>
+                </Path.Effect>
+            </Path>
+
+            <!-- Shape 3: Hand Pointer (over Button / Hyperlink) -->
+            <Path x:Name="HandCursor"
+                  Visibility="Collapsed"
+                  Data="M 6,0 C 7.5,0 8.5,1 8.5,2.5 L 8.5,10 L 11,9 C 12.2,8.6 13.5,9.5 13.5,10.8 L 13.5,11.5 L 16,10.8 C 17.2,10.5 18.2,11.4 18.2,12.6 L 18.2,13.4 L 20,13.2 C 21.1,13.1 22,14 22,15.2 L 22,20.5 C 22,24 19,27 15,27 L 9,27 C 5.5,27 3,24.5 2,21 L 0,15 C -0.4,13.8 0.3,12.5 1.6,12.2 C 2.8,11.9 4,12.7 4.4,13.8 L 5.5,16.5 L 5.5,2.5 C 5.5,1 6,0 6,0 Z"
+                  Fill="#38BDF8"
+                  Stroke="#F8FAFC"
+                  StrokeThickness="1.4"
+                  StrokeLineJoin="Round">
+                <Path.Effect>
+                    <DropShadowEffect Color="#38BDF8" BlurRadius="12" ShadowDepth="0" Opacity="0.85"/>
+                </Path.Effect>
+            </Path>
+
+            <!-- Shape 4: Vision Eye Pulse (during OCR / Vision) -->
+            <Canvas x:Name="EyeCursor" Visibility="Collapsed" Canvas.Left="-14" Canvas.Top="-10">
+                <Path x:Name="EyeOutline"
+                      Data="M 0,10 Q 14,-2 28,10 Q 14,22 0,10 Z"
+                      Fill="#CC090D16"
+                      Stroke="#22D3EE"
+                      StrokeThickness="2"/>
+                <Ellipse x:Name="EyePupil" Width="8" Height="8" Canvas.Left="10" Canvas.Top="6" Fill="#22D3EE"/>
+                <Canvas.Effect>
+                    <DropShadowEffect Color="#22D3EE" BlurRadius="12" ShadowDepth="0" Opacity="0.9"/>
+                </Canvas.Effect>
+            </Canvas>
+
+            <!-- Shape 5: Thinking Neural Sparkle (during Thinking / Processing) -->
+            <Canvas x:Name="ThinkingCursor" Visibility="Collapsed" Canvas.Left="-12" Canvas.Top="-12" Width="24" Height="24">
+                <Path x:Name="ThinkingGlyph"
+                      Data="M 12,1 L 14.8,9.2 L 23,12 L 14.8,14.8 L 12,23 L 9.2,14.8 L 1,12 L 9.2,9.2 Z"
+                      Fill="#818CF8"
+                      Stroke="#F8FAFC"
+                      StrokeThickness="1.2"/>
+                <Canvas.Effect>
+                    <DropShadowEffect Color="#818CF8" BlurRadius="14" ShadowDepth="0" Opacity="0.92"/>
+                </Canvas.Effect>
+            </Canvas>
+
+            <!-- Live Commentary Chip Beside Cursor -->
             <Border x:Name="CursorTagBorder"
                     Visibility="Collapsed"
-                    Canvas.Left="22" Canvas.Top="18"
-                    Background="#EE0A0A0C"
-                    BorderBrush="#38BDF8"
-                    BorderThickness="1.1"
-                    CornerRadius="10"
-                    Padding="9,4">
+                    Canvas.Left="24" Canvas.Top="18"
+                    Background="#F0090D16"
+                    BorderBrush="#334155"
+                    BorderThickness="1"
+                    CornerRadius="8"
+                    Padding="0,4,10,4">
                 <Border.Effect>
-                    <DropShadowEffect Color="#000000" BlurRadius="12" ShadowDepth="2" Opacity="0.45"/>
+                    <DropShadowEffect Color="#000000" BlurRadius="14" ShadowDepth="2" Opacity="0.55"/>
                 </Border.Effect>
-                <TextBlock x:Name="CursorTagText"
-                           Foreground="#F8FAFC"
-                           FontFamily="Segoe UI"
-                           FontSize="11.5"
-                           FontWeight="SemiBold"/>
+                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                    <Border x:Name="CursorChipAccentBar" Width="3" CornerRadius="1.5" Background="#38BDF8" Margin="5,1,7,1"/>
+                    <TextBlock x:Name="CursorStepText"
+                               Visibility="Collapsed"
+                               Foreground="#64748B"
+                               FontFamily="Consolas"
+                               FontSize="11"
+                               FontWeight="Bold"
+                               VerticalAlignment="Center"
+                               Margin="0,0,5,0"/>
+                    <TextBlock x:Name="CursorVerbText"
+                               Visibility="Collapsed"
+                               Foreground="#38BDF8"
+                               FontFamily="Consolas"
+                               FontSize="11.5"
+                               FontWeight="Bold"
+                               VerticalAlignment="Center"
+                               Margin="0,0,5,0"/>
+                    <TextBlock x:Name="CursorTagText"
+                               Foreground="#F8FAFC"
+                               FontFamily="Segoe UI"
+                               FontSize="11.5"
+                               FontWeight="SemiBold"
+                               VerticalAlignment="Center"
+                               MaxWidth="280"
+                               TextTrimming="CharacterEllipsis"/>
+                </StackPanel>
             </Border>
         </Canvas>
     </Canvas>

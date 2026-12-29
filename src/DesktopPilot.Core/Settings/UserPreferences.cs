@@ -11,6 +11,10 @@ public sealed record UserPreferences
     public double? OrbLeft { get; init; }
     public double? OrbTop { get; init; }
     public long SessionTokenWarningThreshold { get; init; } = 120_000;
+    public bool AdhdModeEnabled { get; init; }
+    public string HudAccentHex { get; init; } = "#38BDF8";
+    // Default OFF due to Antigravity CLI custom-agent quota multiplier bug (#1890); opt-in via settings or PILOT_CUSTOM_AGENT=1.
+    public bool UseMinimalCustomAgent { get; init; }
 }
 
 public sealed class UserPreferencesStore

@@ -1,9 +1,11 @@
+using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Media.Animation;
+using System.Windows.Shapes;
 using System.Windows.Threading;
 using DesktopPilot.Core.Mcp;
 using DesktopPilot.Core.Privacy;
@@ -21,6 +23,7 @@ public partial class OverlayWindow : Window
     private const int WM_NCHITTEST = 0x0084;
     private const int HTTRANSPARENT = -1;
     private const uint WDA_EXCLUDEFROMCAPTURE = 0x00000011;
+    private const int VK_ESCAPE = 0x1B;
 
     [DllImport("user32.dll", SetLastError = true)]
     private static extern int GetWindowLong(IntPtr hWnd, int nIndex);
@@ -31,11 +34,28 @@ public partial class OverlayWindow : Window
     [DllImport("user32.dll", SetLastError = true)]
     private static extern bool SetWindowDisplayAffinity(IntPtr hWnd, uint dwAffinity);
 
+    [DllImport("user32.dll")]
+    private static extern short GetAsyncKeyState(int vKey);
+
     private readonly DispatcherTimer _intentAutoHideTimer;
     private readonly DispatcherTimer _messageAutoHideTimer;
     private readonly DispatcherTimer _cursorAutoHideTimer;
     private readonly DispatcherTimer _typewriterTimer;
     private readonly DispatcherTimer _circleOrbitTimer;
+    private readonly DispatcherTimer _flightTimer;
+    private readonly DispatcherTimer _topPillTimer;
+    private readonly DispatcherTimer _escPollTimer;
+
+    private readonly CursorTrailBuffer _trailBuffer = new(CursorTrailBuffer.DefaultMaxPoints);
+    private readonly DoubleEscDetector _doubleEsc = new();
+    private bool _escWasDown;
+
+    private CursorArcFlight? _activeFlight;
+    private Stopwatch? _flightSw;
+    private bool _flightTriggerRipple;
+
+    private Stopwatch? _topPillSw;
+    private double _scanX = -88;
 
     private string _typewriterFullText = "";
     private int _typewriterIndex;
@@ -45,6 +65,7 @@ public partial class OverlayWindow : Window
     private double _cursorDipX = double.NaN;
     private double _cursorDipY = double.NaN;
     private bool _cursorPinnedByPilot;
+    private string _activeCursorColorHex = "#38BDF8";
 
     private double _orbitCenterX;
     private double _orbitCenterY;
@@ -52,6 +73,7 @@ public partial class OverlayWindow : Window
     private const int OrbitTotalSteps = 36;
 
     public bool CaptureExcluded { get; private set; }
+    public event Action? DoubleEscStopRequested;
 
     public OverlayWindow()
     {
@@ -61,7 +83,7 @@ public partial class OverlayWindow : Window
         Width = SystemParameters.VirtualScreenWidth;
         Height = SystemParameters.VirtualScreenHeight;
 
-        _intentAutoHideTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(2800) };
+        _intentAutoHideTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(3200) };
         _intentAutoHideTimer.Tick += (_, _) => ClearIntentOnly();
 
         _messageAutoHideTimer = new DispatcherTimer();
@@ -75,6 +97,15 @@ public partial class OverlayWindow : Window
 
         _circleOrbitTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(18) };
         _circleOrbitTimer.Tick += OnOrbitTick;
+
+        _flightTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(16) }; // ~60 FPS
+        _flightTimer.Tick += OnFlightTick;
+
+        _topPillTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(33) }; // ~30 FPS
+        _topPillTimer.Tick += OnTopPillTick;
+
+        _escPollTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(25) };
+        _escPollTimer.Tick += OnEscPollTick;
     }
 
     protected override void OnSourceInitialized(EventArgs e)
@@ -120,6 +151,131 @@ public partial class OverlayWindow : Window
         }
     }
 
+    public void MarkSyntheticEscSent() => _doubleEsc.MarkSyntheticEscSent(DateTimeOffset.UtcNow);
+
+    public void SetDoubleEscWatch(bool active)
+    {
+        Dispatcher.Invoke(() =>
+        {
+            _doubleEsc.Reset();
+            _escWasDown = false;
+            if (active) _escPollTimer.Start();
+            else _escPollTimer.Stop();
+        });
+    }
+
+    private void OnEscPollTick(object? sender, EventArgs e)
+    {
+        bool isDown = (GetAsyncKeyState(VK_ESCAPE) & 0x8000) != 0;
+        if (isDown && !_escWasDown)
+        {
+            if (_doubleEsc.RecordEscPress(DateTimeOffset.UtcNow))
+            {
+                DoubleEscStopRequested?.Invoke();
+            }
+        }
+        _escWasDown = isDown;
+    }
+
+    public void ShowTopStatus(string statusText, CursorMood mood, int stepNumber = 0, bool showEscHint = true)
+    {
+        Dispatcher.Invoke(() =>
+        {
+            if (!IsVisible) Show();
+            var accentHex = PilotOverlayTheme.AccentHex(mood);
+            var accent = ParseWpfColor(accentHex, "#38BDF8");
+            var brush = new SolidColorBrush(accent);
+
+            TopStatusPillBorder.BorderBrush = brush;
+            TopPillShadow.Color = accent;
+            TopPillReticle.Stroke = brush;
+            TopPillDot.Fill = brush;
+            TopPillStepText.Foreground = brush;
+            TopPillScanStop.Color = accent;
+
+            TopPillStepText.Text = stepNumber > 0 ? $"{stepNumber:D2}" : "";
+            TopPillStepText.Visibility = stepNumber > 0 ? Visibility.Visible : Visibility.Collapsed;
+            TopPillStatusText.Text = statusText;
+            TopPillEscBadge.Visibility = showEscHint ? Visibility.Visible : Visibility.Collapsed;
+
+            var wa = SystemParameters.WorkArea;
+            double leftPos = (wa.Left - Left) + (wa.Width - TopStatusPillBorder.Width) / 2.0;
+            double topPos = (wa.Top - Top) + 14;
+            Canvas.SetLeft(TopStatusPillBorder, Math.Max(8, leftPos));
+            Canvas.SetTop(TopStatusPillBorder, Math.Max(8, topPos));
+
+            if (TopStatusPillBorder.Visibility != Visibility.Visible)
+            {
+                TopStatusPillBorder.Visibility = Visibility.Visible;
+                _topPillSw = Stopwatch.StartNew();
+                _scanX = -88;
+                _topPillTimer.Start();
+            }
+        });
+    }
+
+    public void HideTopStatus()
+    {
+        Dispatcher.Invoke(() =>
+        {
+            _topPillTimer.Stop();
+            _topPillSw = null;
+            TopStatusPillBorder.Visibility = Visibility.Collapsed;
+        });
+    }
+
+    private void OnTopPillTick(object? sender, EventArgs e)
+    {
+        TopPillReticleRotate.Angle = (TopPillReticleRotate.Angle + 4.5) % 360.0;
+        _scanX += 7.5;
+        if (_scanX > TopStatusPillBorder.Width + 20) _scanX = -88;
+        Canvas.SetLeft(TopPillScanBar, _scanX);
+
+        if (_topPillSw is not null)
+        {
+            TopPillTimerText.Text = $"{_topPillSw.Elapsed.TotalSeconds:0.0}s";
+        }
+    }
+
+    public void ShowCursorThinking(string message = "looking / reading screen", CursorMood mood = CursorMood.Thinking)
+    {
+        Dispatcher.Invoke(() =>
+        {
+            if (!IsVisible) Show();
+            var accentHex = PilotOverlayTheme.AccentHex(mood);
+            var shape = CursorMorphResolver.Resolve(controlType: null, verb: null, mood);
+            ApplyCursorAppearance(accentHex, shape, showThinkingRing: true);
+            SetCommentaryChip(0, mood == CursorMood.Vision ? "vision" : "", message, accentHex, showCaret: false);
+
+            if (double.IsNaN(_cursorDipX) || double.IsNaN(_cursorDipY))
+            {
+                var wa = SystemParameters.WorkArea;
+                _cursorDipX = (wa.Left - Left) + wa.Width * 0.52;
+                _cursorDipY = (wa.Top - Top) + wa.Height * 0.34;
+                Canvas.SetLeft(PilotCursorGroup, _cursorDipX);
+                Canvas.SetTop(PilotCursorGroup, _cursorDipY);
+            }
+
+            PilotCursorGroup.Visibility = Visibility.Visible;
+            ShowTopStatus(message, mood, stepNumber: 0, showEscHint: true);
+        });
+    }
+
+    public void TriggerCursorErrorShake()
+    {
+        Dispatcher.Invoke(() =>
+        {
+            if (PilotCursorGroup.Visibility != Visibility.Visible) return;
+            var anim = new DoubleAnimationUsingKeyFrames { Duration = TimeSpan.FromMilliseconds(320) };
+            anim.KeyFrames.Add(new LinearDoubleKeyFrame(-8, KeyTime.FromPercent(0.15)));
+            anim.KeyFrames.Add(new LinearDoubleKeyFrame(8, KeyTime.FromPercent(0.35)));
+            anim.KeyFrames.Add(new LinearDoubleKeyFrame(-6, KeyTime.FromPercent(0.55)));
+            anim.KeyFrames.Add(new LinearDoubleKeyFrame(5, KeyTime.FromPercent(0.75)));
+            anim.KeyFrames.Add(new LinearDoubleKeyFrame(0, KeyTime.FromPercent(1.0)));
+            CursorShakeTransform.BeginAnimation(TranslateTransform.XProperty, anim);
+        });
+    }
+
     public void ShowIntent(OverlayIntent intent)
     {
         if (!IsVisible) Show();
@@ -130,23 +286,216 @@ public partial class OverlayWindow : Window
         var dipW = Math.Max(28, intent.Width * scaleX);
         var dipH = Math.Max(22, intent.Height * scaleY);
 
-        TargetBox.Width = dipW;
-        TargetBox.Height = dipH;
+        var accentHex = PilotOverlayTheme.AccentHex(intent.Mood);
+        var accent = ParseWpfColor(accentHex, "#38BDF8");
+        var accentBrush = new SolidColorBrush(accent);
+
+        UpdateTargetLockBrackets(dipW, dipH, accent, accentBrush);
         Canvas.SetLeft(TargetBox, relX);
         Canvas.SetTop(TargetBox, relY);
         TargetBox.Visibility = Visibility.Visible;
 
-        IntentText.Text = $"⚡ {intent.Label}";
-        Canvas.SetLeft(IntentBadge, relX);
-        Canvas.SetTop(IntentBadge, Math.Max(4, relY - 30));
-        IntentBadge.Visibility = Visibility.Visible;
+        var lockEase = new CubicEase { EasingMode = EasingMode.EaseOut };
+        TargetLockScale.BeginAnimation(ScaleTransform.ScaleXProperty, new DoubleAnimation(1.35, 1.0, TimeSpan.FromMilliseconds(220)) { EasingFunction = lockEase });
+        TargetLockScale.BeginAnimation(ScaleTransform.ScaleYProperty, new DoubleAnimation(1.35, 1.0, TimeSpan.FromMilliseconds(220)) { EasingFunction = lockEase });
+
+        var shape = CursorMorphResolver.Resolve(intent.ControlType, intent.Verb, intent.Mood);
+        bool isTyping = !string.IsNullOrWhiteSpace(intent.LiveTypedText) ||
+                        string.Equals(intent.Verb, "type", StringComparison.OrdinalIgnoreCase);
 
         double endX = relX + dipW / 2.0;
         double endY = relY + dipH / 2.0;
-        AnimateCursorToDip(endX, endY, "#38BDF8", null, 240, triggerRipple: true);
+
+        ApplyCursorAppearance(accentHex, shape, showThinkingRing: intent.Mood is CursorMood.Thinking or CursorMood.Vision);
+        SetCommentaryChip(intent.StepNumber, intent.Verb, intent.Label, accentHex, showCaret: isTyping);
+        StartArcFlight(endX, endY, speedOverrideMs: null, triggerRipple: true);
+
+        string pillText = string.IsNullOrWhiteSpace(intent.Verb)
+            ? intent.Label
+            : $"{intent.Verb} \"{intent.Label}\"";
+        ShowTopStatus(pillText, intent.Mood, intent.StepNumber, showEscHint: true);
 
         _intentAutoHideTimer.Stop();
         _intentAutoHideTimer.Start();
+    }
+
+    private void UpdateTargetLockBrackets(double w, double h, System.Windows.Media.Color accent, SolidColorBrush brush)
+    {
+        TargetBox.Width = w;
+        TargetBox.Height = h;
+        TargetBoxFill.Background = new SolidColorBrush(System.Windows.Media.Color.FromArgb(20, accent.R, accent.G, accent.B));
+        TargetBoxGlow.Color = accent;
+
+        double len = Math.Clamp(Math.Min(w, h) * 0.28, 8, 22);
+
+        BracketTL.Stroke = brush;
+        BracketTR.Stroke = brush;
+        BracketBL.Stroke = brush;
+        BracketBR.Stroke = brush;
+
+        BracketTL.Data = Geometry.Parse($"M 0,{len:F1} L 0,0 L {len:F1},0");
+        BracketTR.Data = Geometry.Parse($"M {w - len:F1},0 L {w:F1},0 L {w:F1},{len:F1}");
+        BracketBL.Data = Geometry.Parse($"M 0,{h - len:F1} L 0,{h:F1} L {len:F1},{h:F1}");
+        BracketBR.Data = Geometry.Parse($"M {w - len:F1},{h:F1} L {w:F1},{h:F1} L {w:F1},{h - len:F1}");
+    }
+
+    private void ApplyCursorAppearance(string colorHex, CursorShape shape, bool showThinkingRing)
+    {
+        _activeCursorColorHex = colorHex;
+        var accent = ParseWpfColor(colorHex, "#38BDF8");
+        var brush = new SolidColorBrush(accent);
+
+        GhostCursor.Fill = brush;
+        CursorGlow.Color = accent;
+        IBeamCursor.Stroke = brush;
+        HandCursor.Fill = brush;
+        EyeOutline.Stroke = brush;
+        EyePupil.Fill = brush;
+        ThinkingGlyph.Fill = brush;
+        CursorRipple.Stroke = brush;
+        CursorRipple.Fill = new SolidColorBrush(System.Windows.Media.Color.FromArgb(40, accent.R, accent.G, accent.B));
+        ThinkingRing.Stroke = brush;
+
+        GhostCursor.Visibility = shape == CursorShape.Arrow ? Visibility.Visible : Visibility.Collapsed;
+        IBeamCursor.Visibility = shape == CursorShape.IBeam ? Visibility.Visible : Visibility.Collapsed;
+        HandCursor.Visibility = shape == CursorShape.Hand ? Visibility.Visible : Visibility.Collapsed;
+        EyeCursor.Visibility = shape == CursorShape.Eye ? Visibility.Visible : Visibility.Collapsed;
+        ThinkingCursor.Visibility = shape == CursorShape.Thinking ? Visibility.Visible : Visibility.Collapsed;
+
+        if (showThinkingRing)
+        {
+            ThinkingRing.Visibility = Visibility.Visible;
+            var spin = new DoubleAnimation(0, 360, TimeSpan.FromMilliseconds(1400))
+            {
+                RepeatBehavior = RepeatBehavior.Forever
+            };
+            ThinkingRingRotate.BeginAnimation(RotateTransform.AngleProperty, spin);
+        }
+        else
+        {
+            ThinkingRingRotate.BeginAnimation(RotateTransform.AngleProperty, null);
+            ThinkingRing.Visibility = Visibility.Collapsed;
+        }
+    }
+
+    private void SetCommentaryChip(int stepNumber, string verb, string? text, string accentHex, bool showCaret)
+    {
+        var accent = ParseWpfColor(accentHex, "#38BDF8");
+        var brush = new SolidColorBrush(accent);
+        CursorChipAccentBar.Background = brush;
+        CursorVerbText.Foreground = brush;
+
+        if (stepNumber > 0)
+        {
+            CursorStepText.Text = $"{stepNumber:D2}";
+            CursorStepText.Visibility = Visibility.Visible;
+        }
+        else
+        {
+            CursorStepText.Visibility = Visibility.Collapsed;
+        }
+
+        if (!string.IsNullOrWhiteSpace(verb))
+        {
+            CursorVerbText.Text = verb;
+            CursorVerbText.Visibility = Visibility.Visible;
+        }
+        else
+        {
+            CursorVerbText.Visibility = Visibility.Collapsed;
+        }
+
+        if (!string.IsNullOrWhiteSpace(text) || !string.IsNullOrWhiteSpace(verb))
+        {
+            var body = text ?? "";
+            CursorTagText.Text = showCaret ? $"{body}▌" : body;
+            CursorTagBorder.Visibility = Visibility.Visible;
+        }
+        else
+        {
+            CursorTagBorder.Visibility = Visibility.Collapsed;
+        }
+    }
+
+    private void StartArcFlight(double endX, double endY, int? speedOverrideMs, bool triggerRipple)
+    {
+        _flightTimer.Stop();
+        PilotCursorGroup.BeginAnimation(Canvas.LeftProperty, null);
+        PilotCursorGroup.BeginAnimation(Canvas.TopProperty, null);
+        PilotCursorGroup.Visibility = Visibility.Visible;
+
+        double startX = double.IsNaN(_cursorDipX) ? Math.Max(16, endX - 130) : _cursorDipX;
+        double startY = double.IsNaN(_cursorDipY) ? Math.Max(16, endY - 85) : _cursorDipY;
+
+        _trailBuffer.Clear();
+        CursorTrailCanvas.Children.Clear();
+        _activeFlight = new CursorArcFlight(new CursorPoint(startX, startY), new CursorPoint(endX, endY), speedOverrideMs);
+        _flightSw = Stopwatch.StartNew();
+        _flightTriggerRipple = triggerRipple;
+        _flightTimer.Start();
+    }
+
+    private void OnFlightTick(object? sender, EventArgs e)
+    {
+        if (_activeFlight is null || _flightSw is null)
+        {
+            _flightTimer.Stop();
+            return;
+        }
+
+        double progress = _flightSw.Elapsed.TotalMilliseconds / Math.Max(1, _activeFlight.DurationMs);
+        var pt = _activeFlight.Sample(progress);
+        _cursorDipX = pt.X;
+        _cursorDipY = pt.Y;
+
+        Canvas.SetLeft(PilotCursorGroup, pt.X);
+        Canvas.SetTop(PilotCursorGroup, pt.Y);
+
+        _trailBuffer.Add(pt);
+        RenderCursorTrail();
+
+        if (progress >= 1.0)
+        {
+            _flightTimer.Stop();
+            CursorTrailCanvas.Children.Clear();
+            _trailBuffer.Clear();
+            if (_flightTriggerRipple)
+                TriggerClickRipple();
+        }
+    }
+
+    private void RenderCursorTrail()
+    {
+        CursorTrailCanvas.Children.Clear();
+        var pts = _trailBuffer.Snapshot();
+        if (pts.Count < 2) return;
+
+        var accent = ParseWpfColor(_activeCursorColorHex, "#38BDF8");
+        for (int i = 0; i < pts.Count - 1; i++)
+        {
+            double frac = (double)(i + 1) / pts.Count;
+            double diameter = 2.5 + frac * 4.5;
+            byte alpha = (byte)Math.Clamp((int)(frac * 150), 12, 160);
+
+            var dot = new Ellipse
+            {
+                Width = diameter,
+                Height = diameter,
+                Fill = new SolidColorBrush(System.Windows.Media.Color.FromArgb(alpha, accent.R, accent.G, accent.B))
+            };
+            Canvas.SetLeft(dot, pts[i].X - diameter / 2.0);
+            Canvas.SetTop(dot, pts[i].Y - diameter / 2.0);
+            CursorTrailCanvas.Children.Add(dot);
+        }
+    }
+
+    private void TriggerClickRipple()
+    {
+        var ease = new CubicEase { EasingMode = EasingMode.EaseOut };
+        var rDur = TimeSpan.FromMilliseconds(450);
+        CursorRippleScale.BeginAnimation(ScaleTransform.ScaleXProperty, new DoubleAnimation(0.35, 1.85, rDur) { EasingFunction = ease });
+        CursorRippleScale.BeginAnimation(ScaleTransform.ScaleYProperty, new DoubleAnimation(0.35, 1.85, rDur) { EasingFunction = ease });
+        CursorRipple.BeginAnimation(OpacityProperty, new DoubleAnimation(0.95, 0.0, rDur) { EasingFunction = ease });
     }
 
     public void ShowScreenMessage(ScreenWriteCommand cmd)
@@ -200,10 +549,18 @@ public partial class OverlayWindow : Window
                 ScreenMessageTitle.Visibility = Visibility.Collapsed;
             }
 
+            // Reset explicit geometry so switching between circle/square and rectangle/pill never retains stale dimensions
+            ScreenMessageBorder.Width = double.NaN;
+            ScreenMessageBorder.Height = double.NaN;
+            ScreenMessageBorder.MinWidth = 0;
+            ScreenMessageBorder.MinHeight = 0;
+            ScreenMessageBorder.VerticalAlignment = VerticalAlignment.Top;
+            ScreenMessageText.VerticalAlignment = VerticalAlignment.Center;
+
             bool isMultiLine = cmd.Text.Contains('\n') || cmd.Text.Length > 52 || !string.IsNullOrWhiteSpace(cmd.Title);
             if (cmd.Style == "minimal")
             {
-                ScreenMessageBorder.CornerRadius = new CornerRadius(12);
+                ScreenMessageBorder.CornerRadius = new CornerRadius(10);
                 ScreenMessageBorder.Padding = new Thickness(16, 8, 16, 8);
                 ScreenMessageBorder.MaxWidth = 1040;
                 ScreenMessageText.TextAlignment = TextAlignment.Center;
@@ -215,41 +572,69 @@ public partial class OverlayWindow : Window
                     Opacity = 0.9
                 };
             }
+            else if (cmd.Style == "rectangle")
+            {
+                ScreenMessageBorder.CornerRadius = new CornerRadius(8);
+                ScreenMessageBorder.Padding = new Thickness(20, 14, 20, 14);
+                ScreenMessageBorder.MaxWidth = 520;
+                ScreenMessageText.TextAlignment = isArabic ? TextAlignment.Right : TextAlignment.Left;
+                ScreenMessageText.Effect = null;
+            }
+            else if (cmd.Style == "square")
+            {
+                double side = Math.Clamp(160 + cmd.Text.Length * 1.15, 200, 340);
+                ScreenMessageBorder.Width = side;
+                ScreenMessageBorder.Height = side;
+                ScreenMessageBorder.MaxWidth = side;
+                ScreenMessageBorder.CornerRadius = new CornerRadius(8);
+                ScreenMessageBorder.Padding = new Thickness(18, 16, 18, 16);
+                ScreenMessageText.TextAlignment = TextAlignment.Center;
+                ScreenMessageText.Effect = null;
+            }
+            else if (cmd.Style == "circle")
+            {
+                double diameter = Math.Clamp(170 + cmd.Text.Length * 1.25, 200, 340);
+                ScreenMessageBorder.Width = diameter;
+                ScreenMessageBorder.Height = diameter;
+                ScreenMessageBorder.MaxWidth = diameter;
+                ScreenMessageBorder.CornerRadius = new CornerRadius(diameter / 2.0);
+                ScreenMessageBorder.Padding = new Thickness(24, 20, 24, 20);
+                ScreenMessageText.TextAlignment = TextAlignment.Center;
+                ScreenMessageText.Effect = null;
+            }
             else if (cmd.Style == "card")
             {
-                ScreenMessageBorder.CornerRadius = new CornerRadius(22);
-                ScreenMessageBorder.Padding = new Thickness(28, 20, 28, 20);
-                ScreenMessageBorder.MaxWidth = 820;
-                ScreenMessageText.TextAlignment = TextAlignment.Left;
+                ScreenMessageBorder.CornerRadius = new CornerRadius(20);
+                ScreenMessageBorder.Padding = new Thickness(24, 18, 24, 18);
+                ScreenMessageBorder.MaxWidth = 760;
+                ScreenMessageText.TextAlignment = isArabic ? TextAlignment.Right : TextAlignment.Left;
                 ScreenMessageText.Effect = null;
             }
             else if (cmd.Style == "subtitle")
             {
-                ScreenMessageBorder.CornerRadius = new CornerRadius(18);
-                ScreenMessageBorder.Padding = new Thickness(32, 14, 32, 14);
+                ScreenMessageBorder.CornerRadius = new CornerRadius(16);
+                ScreenMessageBorder.Padding = new Thickness(30, 12, 30, 12);
                 ScreenMessageBorder.MaxWidth = 1020;
                 ScreenMessageText.TextAlignment = TextAlignment.Center;
                 ScreenMessageText.Effect = null;
             }
-            else // Skydive pill capsule
+            else
             {
-                double padH = Math.Clamp(cmd.FontSize * 1.05, 24, 58);
-                double padV = Math.Clamp(cmd.FontSize * 0.42, 12, 26);
-                ScreenMessageBorder.CornerRadius = new CornerRadius(isMultiLine ? 30 : 999);
+                double padH = Math.Clamp(cmd.FontSize * 1.05, 22, 54);
+                double padV = Math.Clamp(cmd.FontSize * 0.40, 10, 24);
+                ScreenMessageBorder.CornerRadius = new CornerRadius(isMultiLine ? 28 : 999);
                 ScreenMessageBorder.Padding = new Thickness(padH, padV, padH, padV);
-                ScreenMessageBorder.MaxWidth = 1060;
+                ScreenMessageBorder.MaxWidth = 1020;
                 ScreenMessageText.TextAlignment = TextAlignment.Center;
                 ScreenMessageText.Effect = null;
             }
 
-            // Measure with full text first so the banner positions cleanly without jumping while typing
             ScreenMessageText.Text = cmd.Text;
             ScreenMessageBorder.Visibility = Visibility.Visible;
             ScreenMessageBorder.Opacity = 0;
             UpdateLayout();
             PositionScreenMessage(cmd);
 
-            // Fade & crisp pop-in animation
             var ease = new CubicEase { EasingMode = EasingMode.EaseOut };
             ScreenMessageBorder.BeginAnimation(OpacityProperty, new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(170)) { EasingFunction = ease });
             ScreenMessageScale.BeginAnimation(ScaleTransform.ScaleXProperty, new DoubleAnimation(0.94, 1.0, TimeSpan.FromMilliseconds(180)) { EasingFunction = ease });
@@ -259,7 +644,6 @@ public partial class OverlayWindow : Window
             {
                 _typewriterFullText = cmd.Text;
                 _typewriterIndex = 0;
-                // Keep total typewriter duration brisk (~0.5s for short phrases, ~1.8s max for long explanations)
                 _typewriterCharsPerTick = Math.Max(1, (int)Math.Ceiling(cmd.Text.Length / 75.0));
                 ScreenMessageText.Text = "▌";
                 _typewriterTimer.Start();
@@ -337,11 +721,10 @@ public partial class OverlayWindow : Window
                 "top_right" => (waLeft + waW - w - margin, waTop + margin + 24),
                 "bottom_left" => (waLeft + margin, waTop + waH - h - margin),
                 "bottom_right" => (waLeft + waW - w - margin, waTop + waH - h - margin),
-                _ => (waLeft + (waW - w) / 2.0, waTop + Math.Max(110, waH * 0.24)) // upper_center (Skydive default)
+                _ => (waLeft + (waW - w) / 2.0, waTop + Math.Max(110, waH * 0.24))
             };
         }
 
-        // Clamp safely inside virtual screen bounds
         leftPos = Math.Clamp(leftPos, 12, Math.Max(12, Width - w - 12));
         topPos = Math.Clamp(topPos, 12, Math.Max(12, Height - h - 12));
 
@@ -383,7 +766,9 @@ public partial class OverlayWindow : Window
 
             _cursorPinnedByPilot = true;
             bool ripple = cmd.Action is "point" or "click" or "circle";
-            AnimateCursorToDip(targetDipX, targetDipY, cmd.Color, cmd.Label, cmd.SpeedMs, triggerRipple: ripple);
+            ApplyCursorAppearance(cmd.Color, CursorShape.Arrow, showThinkingRing: false);
+            SetCommentaryChip(0, "", cmd.Label, cmd.Color, showCaret: false);
+            StartArcFlight(targetDipX, targetDipY, speedOverrideMs: cmd.SpeedMs, triggerRipple: ripple);
 
             if (cmd.Action == "circle")
             {
@@ -401,54 +786,12 @@ public partial class OverlayWindow : Window
         });
     }
 
-    private void AnimateCursorToDip(double endX, double endY, string colorHex, string? label, int speedMs, bool triggerRipple)
-    {
-        var accent = ParseWpfColor(colorHex, "#38BDF8");
-        var accentBrush = new SolidColorBrush(accent);
-        GhostCursor.Fill = accentBrush;
-        CursorGlow.Color = accent;
-        CursorRipple.Stroke = accentBrush;
-        CursorRipple.Fill = new SolidColorBrush(System.Windows.Media.Color.FromArgb(40, accent.R, accent.G, accent.B));
-        CursorTagBorder.BorderBrush = accentBrush;
-
-        if (!string.IsNullOrWhiteSpace(label))
-        {
-            CursorTagText.Text = label;
-            CursorTagBorder.Visibility = Visibility.Visible;
-        }
-        else
-        {
-            CursorTagBorder.Visibility = Visibility.Collapsed;
-        }
-
-        PilotCursorGroup.Visibility = Visibility.Visible;
-        double startX = double.IsNaN(_cursorDipX) ? Math.Max(16, endX - 120) : _cursorDipX;
-        double startY = double.IsNaN(_cursorDipY) ? Math.Max(16, endY - 80) : _cursorDipY;
-        _cursorDipX = endX;
-        _cursorDipY = endY;
-
-        var ease = new CubicEase { EasingMode = EasingMode.EaseOut };
-        var dur = TimeSpan.FromMilliseconds(Math.Clamp(speedMs, 80, 1500));
-        PilotCursorGroup.BeginAnimation(Canvas.LeftProperty, new DoubleAnimation(startX, endX, dur) { EasingFunction = ease });
-        PilotCursorGroup.BeginAnimation(Canvas.TopProperty, new DoubleAnimation(startY, endY, dur) { EasingFunction = ease });
-
-        if (triggerRipple)
-        {
-            var rDur = TimeSpan.FromMilliseconds(560);
-            CursorRippleScale.BeginAnimation(ScaleTransform.ScaleXProperty, new DoubleAnimation(0.35, 1.75, rDur) { EasingFunction = ease });
-            CursorRippleScale.BeginAnimation(ScaleTransform.ScaleYProperty, new DoubleAnimation(0.35, 1.75, rDur) { EasingFunction = ease });
-            CursorRipple.BeginAnimation(OpacityProperty, new DoubleAnimation(0.95, 0.0, rDur) { EasingFunction = ease });
-        }
-    }
-
     private void OnOrbitTick(object? sender, EventArgs e)
     {
         _orbitStep++;
         if (_orbitStep > OrbitTotalSteps)
         {
             _circleOrbitTimer.Stop();
-            PilotCursorGroup.BeginAnimation(Canvas.LeftProperty, null);
-            PilotCursorGroup.BeginAnimation(Canvas.TopProperty, null);
             Canvas.SetLeft(PilotCursorGroup, _orbitCenterX);
             Canvas.SetTop(PilotCursorGroup, _orbitCenterY);
             _cursorDipX = _orbitCenterX;
@@ -460,8 +803,6 @@ public partial class OverlayWindow : Window
         const double radius = 26.0;
         double x = _orbitCenterX + Math.Cos(angle) * radius;
         double y = _orbitCenterY + Math.Sin(angle) * radius;
-        PilotCursorGroup.BeginAnimation(Canvas.LeftProperty, null);
-        PilotCursorGroup.BeginAnimation(Canvas.TopProperty, null);
         Canvas.SetLeft(PilotCursorGroup, x);
         Canvas.SetTop(PilotCursorGroup, y);
         _cursorDipX = x;
@@ -472,9 +813,14 @@ public partial class OverlayWindow : Window
     {
         Dispatcher.Invoke(() =>
         {
+            _flightTimer.Stop();
             _circleOrbitTimer.Stop();
             _cursorAutoHideTimer.Stop();
             _cursorPinnedByPilot = false;
+            _trailBuffer.Clear();
+            CursorTrailCanvas.Children.Clear();
+            ThinkingRingRotate.BeginAnimation(RotateTransform.AngleProperty, null);
+            ThinkingRing.Visibility = Visibility.Collapsed;
             PilotCursorGroup.Visibility = Visibility.Collapsed;
             CursorTagBorder.Visibility = Visibility.Collapsed;
         });
@@ -508,6 +854,11 @@ public partial class OverlayWindow : Window
         IntentBadge.Visibility = Visibility.Collapsed;
         if (!_cursorPinnedByPilot)
         {
+            _flightTimer.Stop();
+            _trailBuffer.Clear();
+            CursorTrailCanvas.Children.Clear();
+            ThinkingRingRotate.BeginAnimation(RotateTransform.AngleProperty, null);
+            ThinkingRing.Visibility = Visibility.Collapsed;
             PilotCursorGroup.Visibility = Visibility.Collapsed;
             CursorTagBorder.Visibility = Visibility.Collapsed;
         }
@@ -515,16 +866,15 @@ public partial class OverlayWindow : Window
 
     public void ClearIntent()
     {
-        Dispatcher.Invoke(() =>
-        {
-            ClearIntentOnly();
-        });
+        Dispatcher.Invoke(ClearIntentOnly);
     }
 
     public void ClearAllVisuals()
     {
         Dispatcher.Invoke(() =>
         {
+            SetDoubleEscWatch(false);
+            HideTopStatus();
             ClearIntentOnly();
             ClearScreenMessage(includeCursor: true);
         });

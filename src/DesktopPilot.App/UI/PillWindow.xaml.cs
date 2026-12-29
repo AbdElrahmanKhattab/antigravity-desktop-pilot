@@ -18,6 +18,9 @@ public partial class PillWindow : Window
     private bool _orbDragging;
     private bool _visualFallbackEnabled = true;
     private bool _isSensitiveActive;
+    private bool _hudDockActive;
+    private double? _savedLeftBeforeHud;
+    private double? _savedTopBeforeHud;
     private bool _suppressModelEvent;
     private double? _initialLeft;
     private double? _initialTop;
@@ -35,6 +38,7 @@ public partial class PillWindow : Window
     public event Action? SensitiveSessionRequested;
     public event Func<Task>? EndSensitiveSessionRequested;
     public event Action? AutoAllowToggleRequested;
+    public event Action? HudToggleRequested;
     public event Action<double, double>? PositionChanged;
 
     public PillWindow()
@@ -116,7 +120,7 @@ public partial class PillWindow : Window
 
     public void SetState(string label, string hexColor, bool readyForInput, bool isThinkingOrActing = false)
     {
-        Dispatcher.Invoke(() =>
+        Dispatcher.BeginInvoke(() =>
         {
             StateLabel.Text = label;
             var color = (System.Windows.Media.Color)System.Windows.Media.ColorConverter.ConvertFromString(hexColor);
@@ -168,6 +172,7 @@ public partial class PillWindow : Window
     }
 
     private void MicBtn_Click(object sender, RoutedEventArgs e) => PttToggleRequested?.Invoke();
+    private void HudBtn_Click(object sender, RoutedEventArgs e) => HudToggleRequested?.Invoke();
 
     public void SetBusyMode(bool busy)
     {
@@ -191,7 +196,7 @@ public partial class PillWindow : Window
 
     public void SetThought(string text)
     {
-        Dispatcher.Invoke(() =>
+        Dispatcher.BeginInvoke(() =>
         {
             var trimmed = text.Replace('\r', ' ').Replace('\n', ' ').Trim();
             if (string.IsNullOrEmpty(trimmed)) return;
@@ -213,6 +218,7 @@ public partial class PillWindow : Window
     {
         Dispatcher.Invoke(() =>
         {
+            if (_hudDockActive) return;
             ModalCard.Visibility = Visibility.Visible;
             if (!IsVisible) Show();
             UpdateLayout();
@@ -236,6 +242,37 @@ public partial class PillWindow : Window
         if (Top < wa.Top + 8) Top = wa.Top + 8;
     }
 
+    public void SetHudDockMode(bool hudOpen)
+    {
+        Dispatcher.Invoke(() =>
+        {
+            if (hudOpen)
+            {
+                if (!_hudDockActive)
+                {
+                    _savedLeftBeforeHud = Left;
+                    _savedTopBeforeHud = Top;
+                    _hudDockActive = true;
+                }
+                ModalCard.Visibility = Visibility.Collapsed;
+                UpdateLayout();
+                var wa = SystemParameters.WorkArea;
+                Left = Math.Max(wa.Left + 8, wa.Right - 78);
+                Top = Math.Max(wa.Top + 8, wa.Bottom - 78);
+            }
+            else if (_hudDockActive)
+            {
+                _hudDockActive = false;
+                if (_savedLeftBeforeHud.HasValue && _savedTopBeforeHud.HasValue)
+                {
+                    Left = _savedLeftBeforeHud.Value;
+                    Top = _savedTopBeforeHud.Value;
+                    ClampToWorkArea();
+                }
+            }
+        });
+    }
+
     public void CollapseToCircle()
     {
         Dispatcher.Invoke(() => ModalCard.Visibility = Visibility.Collapsed);
@@ -245,6 +282,11 @@ public partial class PillWindow : Window
     {
         Dispatcher.Invoke(() =>
         {
+            if (_hudDockActive)
+            {
+                HudToggleRequested?.Invoke();
+                return;
+            }
             if (ModalCard.Visibility == Visibility.Visible) CollapseToCircle();
             else ShowModal(focusInput: true);
         });
@@ -257,7 +299,7 @@ public partial class PillWindow : Window
 
     public void SetOutput(string text)
     {
-        Dispatcher.Invoke(() =>
+        Dispatcher.BeginInvoke(() =>
         {
             OutputText.FlowDirection = ContainsArabic(text)
                 ? System.Windows.FlowDirection.RightToLeft
@@ -277,7 +319,7 @@ public partial class PillWindow : Window
 
     public void AddStepChip(string label)
     {
-        Dispatcher.Invoke(() =>
+        Dispatcher.BeginInvoke(() =>
         {
             StepsPanel.Visibility = Visibility.Visible;
             var chip = new Border

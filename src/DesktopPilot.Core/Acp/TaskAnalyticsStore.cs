@@ -17,7 +17,13 @@ public sealed record TaskAnalyticsEntry(
     double? DeltaWeeklyPercent,
     double? Remaining5hPercent,
     double? RemainingWeeklyPercent,
-    string StopReason);
+    string StopReason,
+    long? FirstTokenMs = null,
+    long? AcpStartMs = null,
+    bool ColdStart = false,
+    long? TotalToolMs = null,
+    long? AvgLlmGapMs = null,
+    long? FetchUsageMs = null);
 
 public sealed record ModelAnalyticsSummary(
     string ModelId,

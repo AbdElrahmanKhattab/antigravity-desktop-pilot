@@ -1,0 +1,717 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Antigravity Desktop Pilot — Neural HUD</title>
+<style>
+  :root {
+    --bg: #070B14;
+    --panel: rgba(9, 13, 22, 0.88);
+    --border: rgba(56, 189, 248, 0.24);
+    --accent: #38BDF8;
+    --accent-2: #818CF8;
+    --text: #F8FAFC;
+    --muted: #94A3B8;
+    --dim: #64748B;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body {
+    width: 100%; height: 100%; overflow: hidden;
+    background: radial-gradient(circle at 50% 44%, rgba(56,189,248,0.10), transparent 55%), var(--bg);
+    color: var(--text);
+    font-family: "Segoe UI", system-ui, -apple-system, sans-serif;
+    user-select: none;
+  }
+  body.compact .side-panel, body.compact .mode-bar, body.compact .cmd-bar, body.compact .hdr-meta, body.compact .hdr-controls { display: none !important; }
+  body.compact .main-grid { grid-template-columns: 1fr; }
+  body.compact .orb-wrap { width: 175px; height: 175px; }
+  body.compact #orbCanvas { width: 170px !important; height: 170px !important; }
+
+  .shell {
+    display: flex; flex-direction: column; height: 100vh; padding: 14px 18px 16px; gap: 10px;
+  }
+  .topbar {
+    display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
+  }
+  .brand { display: flex; flex-direction: column; gap: 2px; }
+  .brand-title { font-size: 15px; font-weight: 700; letter-spacing: 0.24em; color: var(--accent); }
+  .brand-sub { font-size: 10px; letter-spacing: 0.14em; color: var(--muted); }
+  .hdr-meta { font-size: 11px; color: var(--dim); margin-top: 2px; }
+  .hdr-actions { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; }
+  .hdr-controls { display: flex; align-items: center; gap: 6px; }
+  .model-select {
+    background: rgba(15, 23, 42, 0.92); color: var(--text); border: 1px solid var(--border);
+    border-radius: 9px; padding: 6px 10px; font-size: 11.5px; font-family: inherit; outline: none; cursor: pointer;
+  }
+  .model-select:hover, .model-select:focus { border-color: var(--accent); }
+  .clock { text-align: right; margin: 0 4px; }
+  .clock-time { font-size: 15px; font-weight: 700; font-family: Consolas, monospace; color: var(--text); }
+  .clock-date { font-size: 9.5px; letter-spacing: 0.12em; color: var(--muted); }
+  .icon-btn {
+    height: 33px; min-width: 33px; padding: 0 9px; border-radius: 9px; border: 1px solid var(--border);
+    background: rgba(15, 23, 42, 0.85); color: var(--text); cursor: pointer;
+    display: inline-flex; align-items: center; justify-content: center; gap: 5px;
+    font-size: 12px; font-weight: 600; transition: border-color 0.18s, background 0.18s;
+  }
+  .icon-btn:hover { border-color: var(--accent); background: rgba(56, 189, 248, 0.14); }
+  .icon-btn.recording { border-color: #F43F5E; background: rgba(244, 63, 94, 0.25); color: #FDA4AF; }
+
+  .approval-banner {
+    display: none; align-items: center; justify-content: space-between; gap: 10px;
+    background: rgba(37, 28, 15, 0.96); border: 1px solid #F59E0B; border-radius: 12px; padding: 9px 14px;
+  }
+  .approval-banner.show { display: flex; }
+  .approval-text { font-size: 12px; color: #FDE68A; flex: 1; }
+  .approval-btns { display: flex; gap: 6px; }
+  .appr-btn { padding: 6px 11px; border-radius: 8px; border: none; color: #fff; font-weight: 700; font-size: 11px; cursor: pointer; }
+
+  .main-grid {
+    flex: 1; min-height: 0;
+    display: grid; grid-template-columns: 310px 1fr 310px; gap: 14px; align-items: stretch;
+  }
+  .panel {
+    background: var(--panel); border: 1px solid var(--border); border-radius: 14px;
+    display: flex; flex-direction: column; min-height: 0; overflow: hidden;
+    backdrop-filter: blur(12px);
+  }
+  .panel-hdr {
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 9px 13px; border-bottom: 1px solid rgba(148, 163, 184, 0.12);
+    font-size: 10.5px; font-weight: 700; letter-spacing: 0.18em; color: var(--accent);
+  }
+  .panel-body {
+    flex: 1; overflow-y: auto; padding: 11px 13px; display: flex; flex-direction: column; gap: 10px;
+    user-select: text;
+  }
+  .panel-body.no-copy { user-select: none; }
+
+  .msg-role { font-size: 10px; font-weight: 700; letter-spacing: 0.14em; color: var(--accent); margin-bottom: 3px; }
+  .msg-role.user { color: var(--accent-2); }
+  .msg-role.thought { color: #A5B4FC; }
+  .msg-text { font-size: 12.5px; line-height: 1.5; color: #E2E8F0; white-space: pre-wrap; word-break: break-word; }
+  .msg-text.thought-box {
+    font-style: italic; color: #94A3B8; font-size: 11.8px;
+    border-left: 2px solid #818CF8; padding-left: 8px; background: rgba(129, 140, 248, 0.08);
+    border-radius: 0 8px 8px 0; padding: 6px 8px;
+  }
+
+  .center-stage {
+    display: flex; flex-direction: column; align-items: center; justify-content: center;
+    position: relative; min-height: 0; gap: 9px;
+  }
+  .orb-wrap { position: relative; display: grid; place-items: center; width: 350px; height: 350px; }
+  .orb-reticle {
+    position: absolute; inset: 12px; border-radius: 50%;
+    border: 1px solid rgba(56, 189, 248, 0.18);
+    box-shadow: inset 0 0 40px rgba(56, 189, 248, 0.08); pointer-events: none;
+  }
+  .orb-reticle::before {
+    content: ""; position: absolute; inset: 16px; border-radius: 50%;
+    border: 1px dashed rgba(129, 140, 248, 0.24); animation: spinSlow 36s linear infinite;
+  }
+  @keyframes spinSlow { to { transform: rotate(360deg); } }
+  #orbCanvas { width: 340px; height: 340px; display: block; }
+
+  .orb-status {
+    display: flex; align-items: center; gap: 8px;
+    font-size: 11.5px; font-weight: 700; letter-spacing: 0.24em; color: var(--accent);
+  }
+  .status-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 10px var(--accent); }
+
+  /* Live word-by-word voice transcription right under the orb */
+  .voice-caption {
+    display: none; max-width: 520px; text-align: center;
+    padding: 8px 16px; border-radius: 12px;
+    background: rgba(15, 23, 42, 0.88); border: 1px solid rgba(56, 189, 248, 0.35);
+    color: #F8FAFC; font-size: 13.5px; font-weight: 600; line-height: 1.45;
+    box-shadow: 0 4px 20px rgba(0, 0, 0, 0.45);
+  }
+  .voice-caption.show { display: block; }
+  .voice-caption-tag { font-size: 9.5px; letter-spacing: 0.16em; color: var(--accent); display: block; margin-bottom: 3px; }
+
+  .mode-bar { display: flex; gap: 8px; flex-wrap: wrap; justify-content: center; margin-top: 2px; }
+  .mode-pill {
+    padding: 7px 13px; border-radius: 999px; border: 1px solid var(--border);
+    background: rgba(15, 23, 42, 0.85); color: #E2E8F0; font-size: 10.8px; font-weight: 700;
+    letter-spacing: 0.10em; cursor: pointer; transition: all 0.18s;
+  }
+  .mode-pill:hover, .mode-pill.active {
+    border-color: var(--accent); color: #FFF;
+    background: rgba(56, 189, 248, 0.22); box-shadow: 0 0 16px rgba(56, 189, 248, 0.22);
+  }
+
+  .right-col { display: flex; flex-direction: column; gap: 12px; min-height: 0; }
+  .metric-row { display: flex; justify-content: space-between; font-size: 11.5px; color: var(--muted); }
+  .metric-val { color: var(--text); font-family: Consolas, monospace; font-weight: 600; }
+  .bar-track { height: 5px; border-radius: 99px; background: #1E293B; overflow: hidden; margin: 4px 0 8px; }
+  .bar-fill { height: 100%; border-radius: 99px; background: linear-gradient(90deg, var(--accent), var(--accent-2)); transition: width 0.3s; }
+
+  .act-item { border-left: 2px solid var(--accent); padding: 4px 0 4px 9px; }
+  .act-top { display: flex; justify-content: space-between; font-size: 10.5px; font-weight: 700; color: var(--accent); letter-spacing: 0.08em; }
+  .act-time { color: var(--dim); font-weight: 400; font-family: Consolas, monospace; }
+  .act-desc { font-size: 11.5px; color: #CBD5E1; margin-top: 2px; word-break: break-word; }
+
+  .cmd-bar {
+    display: flex; align-items: center; gap: 8px; max-width: 740px; width: 100%; margin: 0 auto;
+    background: rgba(13, 20, 36, 0.94); border: 1px solid var(--border); border-radius: 13px; padding: 7px 9px;
+  }
+  .cmd-input {
+    flex: 1; background: transparent; border: none; outline: none; color: var(--text);
+    font-size: 13px; font-family: inherit; padding: 4px 6px;
+  }
+  .cmd-send {
+    padding: 7px 14px; border-radius: 9px; border: none; cursor: pointer; font-weight: 700;
+    color: #fff; background: linear-gradient(135deg, #0284C7, #4F46E5);
+  }
+
+  .drawer {
+    position: fixed; top: 0; right: 0; width: 340px; height: 100vh; z-index: 40;
+    background: rgba(9, 13, 22, 0.97); border-left: 1px solid var(--border);
+    padding: 16px; display: none; flex-direction: column; gap: 14px;
+    box-shadow: -12px 0 32px rgba(0,0,0,0.6);
+  }
+  .drawer.open { display: flex; }
+  .drawer-hdr { display: flex; justify-content: space-between; align-items: center; }
+  .drawer-title { font-size: 12px; font-weight: 700; letter-spacing: 0.2em; color: var(--accent); }
+  .swatches { display: flex; gap: 10px; flex-wrap: wrap; }
+  .swatch { width: 28px; height: 28px; border-radius: 50%; cursor: pointer; border: 2px solid transparent; transition: transform 0.15s; }
+  .swatch.active { border-color: #fff; transform: scale(1.12); }
+  .toggle-row {
+    display: flex; align-items: center; justify-content: space-between; gap: 10px;
+    padding: 9px 11px; border-radius: 10px; background: rgba(15, 23, 42, 0.85); border: 1px solid rgba(148,163,184,0.14);
+    font-size: 12px; color: #E2E8F0;
+  }
+  .toggle-row small { display: block; color: var(--muted); font-size: 10.5px; margin-top: 2px; }
+</style>
+</head>
+<body>
+<div class="shell">
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-title">A N T I G R A V I T Y &nbsp; P I L O T</div>
+      <div class="brand-sub">WINDOWS UIA-FIRST NEURAL HUD · ZERO API KEYS</div>
+      <div class="hdr-meta" id="hdrMeta">Model: Hydrogen Med · MCP: Ready · WDA: Active</div>
+    </div>
+    <div class="hdr-actions">
+      <div class="hdr-controls">
+        <select class="model-select" id="modelSelect" title="Select Antigravity Model">
+          <option value="gemini-4-hydrogen-medium">Hydrogen Med</option>
+          <option value="gemini-4-hydrogen-low">Hydrogen Low</option>
+          <option value="gemini-helium-low">Helium Low</option>
+          <option value="gemini-helium-medium">Helium Med</option>
+          <option value="gemini-helium-high">Helium High</option>
+          <option value="gemini-4-neon-medium">Neon Medium</option>
+          <option value="gemini-4-neon-high">Neon High</option>
+          <option value="gemini-pro-orchestrator-neon">Orchestrator</option>
+        </select>
+        <button class="icon-btn" id="btnMemory" title="App Memory Viewer">🧠 Memory</button>
+        <button class="icon-btn" id="btnClearOverlay" title="Clear On-Screen Text &amp; Cursor">🧹 Clear</button>
+        <button class="icon-btn" id="btnNew" title="Start Fresh Session">+ New</button>
+      </div>
+      <div class="clock">
+        <div class="clock-time" id="clockTime">--:--</div>
+        <div class="clock-date" id="clockDate">---</div>
+      </div>
+      <button class="icon-btn" id="btnActivity" title="Activity Log">🕒</button>
+      <button class="icon-btn" id="btnSettings" title="Settings">⚙</button>
+      <button class="icon-btn" id="btnCollapse" title="Close HUD &amp; Return to Compact Orb">✕</button>
+    </div>
+  </header>
+
+  <div class="approval-banner" id="approvalBanner">
+    <div class="approval-text" id="approvalText">Approval required…</div>
+    <div class="approval-btns">
+      <button class="appr-btn" id="btnApprAllow" style="background:#16A34A;">Allow</button>
+      <button class="appr-btn" id="btnApprTask" style="background:#0284C7;">Task</button>
+      <button class="appr-btn" id="btnApprSession" style="background:#D97706;">Session</button>
+      <button class="appr-btn" id="btnApprDeny" style="background:#475569;">Deny</button>
+    </div>
+  </div>
+
+  <main class="main-grid">
+    <section class="panel side-panel">
+      <div class="panel-hdr"><span>TRANSCRIPT</span><span id="sensitiveTag" style="display:none;color:#C084FC;">🔒 SCOPED</span></div>
+      <div class="panel-body" id="transcriptBody">
+        <div class="msg-text" style="color:var(--muted);">Ready. Ask Desktop Pilot anything — voice, text, or slash commands.</div>
+      </div>
+    </section>
+
+    <section class="center-stage">
+      <div class="orb-wrap">
+        <div class="orb-reticle"></div>
+        <canvas id="orbCanvas" width="340" height="340"></canvas>
+      </div>
+      <div class="orb-status">
+        <span class="status-dot" id="statusDot"></span>
+        <span id="statusLabel">STANDBY</span>
+      </div>
+      <div class="voice-caption" id="voiceCaption">
+        <span class="voice-caption-tag" id="voiceCaptionTag">🎙 VOICE TRANSCRIPT</span>
+        <span id="voiceCaptionText"></span>
+      </div>
+      <div class="mode-bar">
+        <button class="mode-pill" id="btnHandsFree">🎙 HANDS-FREE</button>
+        <button class="mode-pill" id="btnVision">👁 VISION</button>
+        <button class="mode-pill" id="btnSensitive">🔒 SENSITIVE</button>
+        <button class="mode-pill" id="btnAutoAllow">⚡ AUTO-ALLOW</button>
+      </div>
+    </section>
+
+    <div class="right-col side-panel">
+      <section class="panel" style="flex:0 0 auto;">
+        <div class="panel-hdr">
+          <span>SYSTEM</span>
+          <div style="display:flex;align-items:center;gap:6px;">
+            <span id="healthBadge" style="color:#34D399;">HEALTHY</span>
+            <button class="icon-btn" id="btnRefreshQuota" style="height:22px;min-width:22px;padding:0 5px;font-size:11px;" title="Refresh Live Gemini Quota">↻</button>
+          </div>
+        </div>
+        <div class="panel-body" style="gap:6px;">
+          <div class="metric-row"><span>GEMINI 5-HOUR LEFT</span><span class="metric-val" id="q5hVal">--%</span></div>
+          <div class="bar-track"><div class="bar-fill" id="q5hBar" style="width:0%"></div></div>
+          <div class="metric-row"><span>5H USED (SESSION)</span><span class="metric-val" id="q5hUsedVal" style="color:#F59E0B;">0.00%</span></div>
+          <div class="bar-track"><div class="bar-fill" id="q5hUsedBar" style="width:0%;background:linear-gradient(90deg,#F59E0B,#F43F5E);"></div></div>
+          <div class="metric-row"><span>GEMINI WEEKLY LEFT</span><span class="metric-val" id="qWkVal">--%</span></div>
+          <div class="bar-track"><div class="bar-fill" id="qWkBar" style="width:0%"></div></div>
+          <div class="metric-row"><span>WEEKLY USED (SESSION)</span><span class="metric-val" id="qWkUsedVal" style="color:#F59E0B;">0.00%</span></div>
+          <div class="bar-track"><div class="bar-fill" id="qWkUsedBar" style="width:0%;background:linear-gradient(90deg,#F59E0B,#A855F7);"></div></div>
+          <div class="metric-row"><span>LAST TASK DELTA</span><span class="metric-val" id="qLastDeltaVal" style="color:#38BDF8;">--</span></div>
+          <div class="metric-row"><span>MODEL</span><span class="metric-val" id="sysModel">--</span></div>
+          <div class="metric-row"><span>TOKENS</span><span class="metric-val" id="sysTokens">0</span></div>
+          <div class="metric-row"><span>VOICE</span><span class="metric-val" id="sysVoice">Whisper.net</span></div>
+          <div class="metric-row"><span>UPTIME</span><span class="metric-val" id="sysUptime">0m 00s</span></div>
+        </div>
+      </section>
+
+      <section class="panel" style="flex:1;">
+        <div class="panel-hdr"><span>NOW</span><span id="nowState" style="color:var(--muted);">Standby</span></div>
+        <div class="panel-body" id="nowBody">
+          <div class="msg-text" style="color:var(--dim);font-size:11.5px;">No actions yet.</div>
+        </div>
+      </section>
+    </div>
+  </main>
+
+  <footer class="cmd-bar">
+    <button class="icon-btn" id="btnStop" title="Emergency Stop (Ctrl+Alt+F12)" style="color:#F87171;">■</button>
+    <button class="icon-btn" id="btnMic" title="Push-to-Talk Voice (Click to start/stop)">🎙</button>
+    <input class="cmd-input" id="cmdInput" placeholder="Ask Desktop Pilot… / اطلب أي حاجة" />
+    <button class="cmd-send" id="btnSend">➤</button>
+  </footer>
+</div>
+
+<aside class="drawer" id="settingsDrawer">
+  <div class="drawer-hdr">
+    <span class="drawer-title">SETTINGS</span>
+    <button class="icon-btn" id="closeSettings">✕</button>
+  </div>
+  <div class="toggle-row">
+    <div><strong>ADHD Mode</strong><small>Short answers, next step first, one step at a time</small></div>
+    <input type="checkbox" id="chkAdhd" />
+  </div>
+  <div class="toggle-row">
+    <div><strong>Visual Fallback</strong><small>UIA-first + bounded screenshot when needed</small></div>
+    <input type="checkbox" id="chkVisual" checked />
+  </div>
+  <div class="toggle-row">
+    <div><strong>Bring Launched Apps to Front</strong><small>Focus newly launched apps automatically</small></div>
+    <input type="checkbox" id="chkFocus" checked />
+  </div>
+  <div>
+    <div style="font-size:11px;color:var(--muted);margin-bottom:8px;letter-spacing:0.12em;">BRAND ACCENT</div>
+    <div class="swatches" id="swatchList">
+      <div class="swatch active" data-hex="#38BDF8" style="background:#38BDF8;" title="Antigravity Sky Cyan"></div>
+      <div class="swatch" data-hex="#818CF8" style="background:#818CF8;" title="Indigo Violet"></div>
+      <div class="swatch" data-hex="#22D3EE" style="background:#22D3EE;" title="Electric Teal"></div>
+      <div class="swatch" data-hex="#10B981" style="background:#10B981;" title="Emerald"></div>
+      <div class="swatch" data-hex="#A855F7" style="background:#A855F7;" title="Purple"></div>
+      <div class="swatch" data-hex="#F59E0B" style="background:#F59E0B;" title="Amber"></div>
+    </div>
+  </div>
+</aside>
+
+<aside class="drawer" id="activityDrawer">
+  <div class="drawer-hdr">
+    <span class="drawer-title">ACTIVITY LOG</span>
+    <button class="icon-btn" id="closeActivity">✕</button>
+  </div>
+  <div style="font-size:11px;color:var(--muted);">Newest first. Sensitive sessions stay strictly RAM-only.</div>
+  <div class="panel-body" id="activityBody" style="padding:0;"></div>
+</aside>
+
+<script>
+(() => {
+  const post = (type, payload = {}) => {
+    try { window.chrome?.webview?.postMessage(JSON.stringify({ type, ...payload })); } catch {}
+  };
+
+  const startedAt = Date.now();
+  const updateClock = () => {
+    const d = new Date();
+    document.getElementById('clockTime').textContent = d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    document.getElementById('clockDate').textContent = d.toLocaleDateString([], { weekday: 'short', month: 'short', day: '2-digit' }).toUpperCase();
+    const s = Math.floor((Date.now() - startedAt) / 1000);
+    document.getElementById('sysUptime').textContent = `${Math.floor(s / 60)}m ${String(s % 60).padStart(2, '0')}s`;
+  };
+  updateClock();
+  setInterval(updateClock, 1000);
+
+  const ORB_PARAMS = {
+    idle:    [0.00, 0.0, 0.35, 0.10, 0.10, 0.5, 0.00, 0.00, 0.0, 0, 0.85, 0.15, 0, 0.05, 0.00, 0.00],
+    wake:    [0.04, 0.0, 0.70, 0.20, 0.35, 1.0, 0.15, 0.00, 0.3, 0, 1.15, 0.45, 0, 0.60, 1.00, 0.00],
+    listen:  [0.08, 0.0, 0.45, 0.20, 0.20, 0.8, 0.05, 0.00, 1.0, 0, 1.00, 0.30, 0, 0.20, 0.00, 0.12],
+    easy:    [0.40, 0.0, 0.60, 0.35, 0.25, 1.0, 0.12, 0.00, 0.0, 0, 1.00, 0.35, 1, 0.30, 0.00, 0.00],
+    normal:  [0.70, 0.0, 1.00, 0.60, 0.50, 1.6, 0.35, 0.15, 0.0, 0, 1.10, 0.50, 2, 0.55, 0.00, 0.00],
+    hard:    [1.00, 0.0, 2.00, 1.10, 0.97, 2.8, 0.95, 1.00, 0.0, 0, 1.30, 1.00, 3, 0.80, 0.00, 0.00],
+    tool:    [0.35, 0.9, 1.20, 0.80, 0.45, 2.0, 0.35, 0.00, 0.0, 0, 1.10, 0.55, 0, 0.45, 0.00, 0.00],
+    speak:   [0.62, 0.0, 0.80, 0.50, 0.60, 1.6, 0.30, 0.10, 0.0, 0, 1.15, 0.60, 0, 0.60, 0.00, 0.00],
+    success: [0.04, 0.0, 0.60, 0.30, 0.30, 1.0, 0.20, 0.00, 0.0, 0, 1.30, 0.70, 0, 0.80, 0.60, 0.00],
+    error:   [0.20, 0.0, 0.20, 0.10, 0.05, 0.3, 0.00, 0.00, 0.0, 1, 0.70, 0.10, 0, 0.00, 0.00, 1.00],
+  };
+
+  let targetState = 'idle';
+  let accentHex = '#38BDF8';
+  const liveParams = Float32Array.from(ORB_PARAMS.idle);
+
+  const hexToRgb = (hex) => {
+    const h = (hex || '#38BDF8').replace('#', '');
+    const n = parseInt(h.length === 3 ? h.split('').map(c => c + c).join('') : h, 16);
+    return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+  };
+
+  // Word-by-word voice caption animator under the orb
+  let lastVoiceText = '';
+  let voiceAnimTimer = null;
+  const showVoiceCaption = (text, tagLabel) => {
+    const box = document.getElementById('voiceCaption');
+    const txtEl = document.getElementById('voiceCaptionText');
+    const tagEl = document.getElementById('voiceCaptionTag');
+    if (tagLabel) tagEl.textContent = tagLabel;
+    if (!text) {
+      box.classList.remove('show');
+      lastVoiceText = '';
+      if (voiceAnimTimer) clearInterval(voiceAnimTimer);
+      return;
+    }
+    box.classList.add('show');
+    if (text === lastVoiceText) return;
+    lastVoiceText = text;
+    if (voiceAnimTimer) clearInterval(voiceAnimTimer);
+    const words = text.split(/\s+/);
+    let idx = 0;
+    txtEl.textContent = '';
+    voiceAnimTimer = setInterval(() => {
+      idx++;
+      txtEl.textContent = words.slice(0, idx).join(' ') + (idx < words.length ? ' ▌' : '');
+      if (idx >= words.length) {
+        clearInterval(voiceAnimTimer);
+        voiceAnimTimer = null;
+      }
+    }, 65);
+  };
+
+  const canvas = document.getElementById('orbCanvas');
+  const gl = canvas.getContext('webgl2', { alpha: true, premultipliedAlpha: true, antialias: true });
+
+  let renderOrb;
+  if (gl) {
+    const VS = `#version 300 es
+    precision highp float;
+    layout(location=0) in vec4 a0;
+    layout(location=1) in vec4 a1;
+    uniform float uTime, uMorph, uRing, uSpin, uRipple, uScatter, uHeat, uBright;
+    out float vAlpha;
+    out float vHeat;
+    vec3 rot(vec3 p, float y, float x) {
+      float cy = cos(y), sy = sin(y), cx = cos(x), sx = sin(x);
+      vec3 q = vec3(p.x*cy + p.z*sy, p.y, -p.x*sy + p.z*cy);
+      return vec3(q.x, q.y*cx - q.z*sx, q.y*sx + q.z*cx);
+    }
+    void main() {
+      vec3 d = a0.xyz;
+      float dep = a0.w, seed = a1.x, even = a1.y;
+      float th = uTime * 0.45 * (0.5 + uSpin);
+      float nz = 0.10*sin(2.4*d.x + 1.5*d.y + th*2.5)*cos(1.8*d.z - th*2.0)
+               + 0.07*sin(3.6*d.y - 2.3*d.z + th*3.2)
+               + uRipple*0.07*sin(7.0*d.y + uTime*8.0);
+      vec3 p = d * (0.76 * (1.0 + nz) * (1.0 - dep));
+      float T = uMorph;
+      float a = T * (2.4 * p.y + 1.1 * sin(th*2.0 + 1.9*p.x));
+      p = vec3(p.x*cos(a) + p.z*sin(a), p.y, -p.x*sin(a) + p.z*cos(a));
+      if (uScatter > 0.01) {
+        p += uScatter * 0.20 * vec3(sin(5.0*p.y+th*4.0), cos(5.0*p.z-th*3.0), sin(5.0*p.x+th*3.5));
+      }
+      if (uRing > 0.01) {
+        float ang = seed * 6.28318 + uTime * (even > 0.5 ? 1.4 : -1.4);
+        vec3 g = even > 0.5 ? vec3(0.92*cos(ang), 0.02*sin(seed*19.0), 0.92*sin(ang))
+                            : vec3(0.92*cos(ang), 0.92*sin(ang), 0.02*cos(seed*19.0));
+        p = mix(p, g, uRing * 0.85);
+      }
+      vec3 P = rot(p, uTime * (0.28 + 0.35*uSpin), 0.35 + 0.18*sin(uTime*0.6));
+      float persp = 2.8 / (2.8 - P.z);
+      gl_Position = vec4(P.xy * persp, 0.0, 1.0);
+      gl_PointSize = clamp(1.3 + 2.2 * persp * (0.5 + 0.5*a1.z), 1.0, 4.5);
+      float lit = clamp(-0.4*P.x - 0.3*P.y + 0.85*P.z + 0.45, 0.08, 1.0);
+      vAlpha = lit * (0.16 + 0.24 * uBright) * (1.0 - 0.4*dep);
+      vHeat = clamp(uHeat * (0.5 + 0.5*sin(seed*29.0 + uTime*5.0)) + (1.0 - length(P.xy))*0.45, 0.0, 1.0);
+    }`;
+    const FS = `#version 300 es
+    precision highp float;
+    in float vAlpha;
+    in float vHeat;
+    uniform vec3 uColor1;
+    uniform vec3 uColor2;
+    out vec4 o;
+    void main() {
+      vec2 q = gl_PointCoord - 0.5;
+      float r2 = dot(q, q);
+      if (r2 > 0.25) discard;
+      float soft = exp(-r2 * 14.0);
+      vec3 col = mix(uColor1, uColor2, vHeat * 0.65) + vec3(0.45, 0.65, 0.95) * pow(vHeat, 3.0) * 0.65;
+      float a = vAlpha * soft;
+      o = vec4(col * a, a);
+    }`;
+    const compile = (type, src) => { const sh = gl.createShader(type); gl.shaderSource(sh, src); gl.compileShader(sh); return sh; };
+    const prog = gl.createProgram();
+    gl.attachShader(prog, compile(gl.VERTEX_SHADER, VS));
+    gl.attachShader(prog, compile(gl.FRAGMENT_SHADER, FS));
+    gl.linkProgram(prog);
+    gl.useProgram(prog);
+
+    const COUNT = 26000;
+    const d0 = new Float32Array(COUNT * 4), d1 = new Float32Array(COUNT * 4);
+    for (let i = 0; i < COUNT; i++) {
+      const u = Math.random() * 2 - 1, phi = Math.random() * Math.PI * 2, s = Math.sqrt(1 - u * u);
+      d0[i*4] = s * Math.cos(phi); d0[i*4+1] = u; d0[i*4+2] = s * Math.sin(phi); d0[i*4+3] = Math.pow(Math.random(), 2.2) * 0.42;
+      d1[i*4] = Math.random(); d1[i*4+1] = i % 2; d1[i*4+2] = Math.random(); d1[i*4+3] = 1.0;
+    }
+    const vao = gl.createVertexArray(); gl.bindVertexArray(vao);
+    const bindAttr = (loc, arr) => {
+      const b = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, b); gl.bufferData(gl.ARRAY_BUFFER, arr, gl.STATIC_DRAW);
+      gl.enableVertexAttribArray(loc); gl.vertexAttribPointer(loc, 4, gl.FLOAT, false, 0, 0);
+    };
+    bindAttr(0, d0); bindAttr(1, d1);
+    const loc = (n) => gl.getUniformLocation(prog, n);
+    const uTime = loc('uTime'), uMorph = loc('uMorph'), uRing = loc('uRing'), uSpin = loc('uSpin'),
+          uRipple = loc('uRipple'), uScatter = loc('uScatter'), uHeat = loc('uHeat'), uBright = loc('uBright'),
+          uColor1 = loc('uColor1'), uColor2 = loc('uColor2');
+    gl.enable(gl.BLEND); gl.blendFunc(gl.ONE, gl.ONE);
+
+    renderOrb = (t) => {
+      gl.viewport(0, 0, canvas.width, canvas.height);
+      gl.clearColor(0, 0, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT);
+      gl.useProgram(prog); gl.bindVertexArray(vao);
+      const [r1, g1, b1] = hexToRgb(accentHex);
+      gl.uniform1f(uTime, t); gl.uniform1f(uMorph, liveParams[0]); gl.uniform1f(uRing, liveParams[1]);
+      gl.uniform1f(uSpin, liveParams[2]); gl.uniform1f(uRipple, liveParams[8]); gl.uniform1f(uScatter, liveParams[15]);
+      gl.uniform1f(uHeat, liveParams[6]); gl.uniform1f(uBright, liveParams[10]);
+      gl.uniform3f(uColor1, r1/255, g1/255, b1/255); gl.uniform3f(uColor2, 0.506, 0.549, 0.973);
+      gl.drawArrays(gl.POINTS, 0, COUNT);
+    };
+  } else {
+    const ctx = canvas.getContext('2d');
+    renderOrb = (t) => {
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      const cx = canvas.width / 2, cy = canvas.height / 2;
+      const r = 100 + Math.sin(t * 2.5) * 6 + liveParams[6] * 16;
+      const g = ctx.createRadialGradient(cx, cy, 8, cx, cy, r);
+      g.addColorStop(0, '#FFFFFF'); g.addColorStop(0.35, accentHex); g.addColorStop(1, 'rgba(9,13,22,0)');
+      ctx.fillStyle = g; ctx.beginPath(); ctx.arc(cx, cy, r, 0, Math.PI * 2); ctx.fill();
+    };
+  }
+
+  let lastTs = performance.now();
+  const loop = (now) => {
+    const dt = Math.min(0.25, Math.max(0.001, (now - lastTs) / 1000)); lastTs = now;
+    const tgt = ORB_PARAMS[targetState] || ORB_PARAMS.idle;
+    const k = 1 - Math.exp(-dt / 0.32);
+    for (let i = 0; i < liveParams.length; i++) liveParams[i] += (tgt[i] - liveParams[i]) * k;
+    renderOrb(now / 1000);
+    requestAnimationFrame(loop);
+  };
+  requestAnimationFrame(loop);
+
+  const applyAccent = (hex) => {
+    accentHex = hex || '#38BDF8';
+    document.documentElement.style.setProperty('--accent', accentHex);
+    document.querySelectorAll('.swatch').forEach(s => s.classList.toggle('active', s.dataset.hex.toLowerCase() === accentHex.toLowerCase()));
+  };
+
+  window.applyHudUpdate = (data) => {
+    if (data.orbState) targetState = data.orbState;
+    if (data.accentHex) applyAccent(data.accentHex);
+    if (data.statusLabel) {
+      document.getElementById('statusLabel').textContent = data.statusLabel;
+      document.getElementById('nowState').textContent = data.statusLabel;
+    }
+    if (typeof data.compact === 'boolean') document.body.classList.toggle('compact', data.compact);
+    if (typeof data.recording === 'boolean') {
+      const m = document.getElementById('btnMic');
+      m.classList.toggle('recording', data.recording);
+      m.textContent = data.recording ? '⏹' : '🎙';
+      if (data.recording) showVoiceCaption('Listening… speak now', '🎙 RECORDING');
+    }
+    if (typeof data.voiceTranscript === 'string') {
+      if (data.voiceTranscript.length > 0) showVoiceCaption(data.voiceTranscript, '🎙 HEARD YOU SAY');
+      else if (!data.recording) showVoiceCaption('', '');
+    }
+    if (typeof data.handsFree === 'boolean') document.getElementById('btnHandsFree').classList.toggle('active', data.handsFree);
+    if (typeof data.sensitive === 'boolean') {
+      document.getElementById('sensitiveTag').style.display = data.sensitive ? 'inline' : 'none';
+      document.getElementById('transcriptBody').classList.toggle('no-copy', data.sensitive);
+      document.getElementById('btnSensitive').classList.toggle('active', data.sensitive);
+    }
+    if (typeof data.autoAllow === 'boolean') document.getElementById('btnAutoAllow').classList.toggle('active', data.autoAllow);
+    if (typeof data.visualFallback === 'boolean') {
+      document.getElementById('btnVision').classList.toggle('active', data.visualFallback);
+      document.getElementById('chkVisual').checked = data.visualFallback;
+    }
+    if (typeof data.bringToFront === 'boolean') document.getElementById('chkFocus').checked = data.bringToFront;
+    if (typeof data.adhdMode === 'boolean') document.getElementById('chkAdhd').checked = data.adhdMode;
+    if (data.model) {
+      document.getElementById('sysModel').textContent = data.model;
+      document.getElementById('hdrMeta').textContent = `Model: ${data.model} · MCP: ${data.mcpTools || 12} tools · WDA: Active`;
+      const sel = document.getElementById('modelSelect');
+      if (sel && sel.value !== data.model) sel.value = data.model;
+    }
+    if (typeof data.tokens === 'number') document.getElementById('sysTokens').textContent = data.tokens.toLocaleString();
+    if (data.health) document.getElementById('healthBadge').textContent = data.health.toUpperCase();
+    if (typeof data.q5h === 'number') {
+      document.getElementById('q5hVal').textContent = `${data.q5h.toFixed(1)}%`;
+      document.getElementById('q5hBar').style.width = `${Math.max(0, Math.min(100, data.q5h))}%`;
+    }
+    if (typeof data.qWk === 'number') {
+      document.getElementById('qWkVal').textContent = `${data.qWk.toFixed(1)}%`;
+      document.getElementById('qWkBar').style.width = `${Math.max(0, Math.min(100, data.qWk))}%`;
+    }
+    if (typeof data.sessionUsed5h === 'number') {
+      document.getElementById('q5hUsedVal').textContent = `${data.sessionUsed5h.toFixed(2)}%`;
+      document.getElementById('q5hUsedBar').style.width = `${Math.max(0, Math.min(100, data.sessionUsed5h))}%`;
+    }
+    if (typeof data.sessionUsedWk === 'number') {
+      document.getElementById('qWkUsedVal').textContent = `${data.sessionUsedWk.toFixed(2)}%`;
+      document.getElementById('qWkUsedBar').style.width = `${Math.max(0, Math.min(100, data.sessionUsedWk))}%`;
+    }
+    if (typeof data.lastDeltaText === 'string' && data.lastDeltaText.length > 0) {
+      document.getElementById('qLastDeltaVal').textContent = data.lastDeltaText;
+    }
+    if (data.approval) {
+      const b = document.getElementById('approvalBanner');
+      if (data.approval.visible) {
+        document.getElementById('approvalText').textContent = data.approval.reason || 'Approval required';
+        document.getElementById('btnApprTask').style.display = data.approval.allowTask ? 'inline-block' : 'none';
+        document.getElementById('btnApprSession').style.display = data.approval.allowSession ? 'inline-block' : 'none';
+        b.classList.add('show');
+      } else {
+        b.classList.remove('show');
+      }
+    }
+    if (Array.isArray(data.transcript) || typeof data.liveThought === 'string') {
+      const box = document.getElementById('transcriptBody');
+      if (Array.isArray(data.transcript)) {
+        box.innerHTML = '';
+        if (data.transcript.length === 0 && !data.liveThought) {
+          box.innerHTML = '<div class="msg-text" style="color:var(--muted);">Ready.</div>';
+        } else {
+          for (const item of data.transcript) {
+            const wrap = document.createElement('div');
+            const r = document.createElement('div');
+            r.className = 'msg-role' + (item.role === 'YOU' ? ' user' : '');
+            r.textContent = item.role;
+            const t = document.createElement('div');
+            t.className = 'msg-text';
+            t.textContent = item.text;
+            wrap.append(r, t);
+            box.append(wrap);
+          }
+        }
+      }
+      const prevThought = document.getElementById('liveThoughtNode');
+      if (prevThought) prevThought.remove();
+      if (data.liveThought) {
+        const wrap = document.createElement('div');
+        wrap.id = 'liveThoughtNode';
+        const r = document.createElement('div');
+        r.className = 'msg-role thought';
+        r.textContent = '💭 PILOT THINKING';
+        const t = document.createElement('div');
+        t.className = 'msg-text thought-box';
+        t.textContent = data.liveThought;
+        wrap.append(r, t);
+        box.append(wrap);
+      }
+      box.scrollTop = box.scrollHeight;
+    }
+    if (Array.isArray(data.actions)) {
+      const renderList = (el) => {
+        el.innerHTML = '';
+        if (data.actions.length === 0) {
+          el.innerHTML = '<div class="msg-text" style="color:var(--dim);font-size:11.5px;">No actions yet.</div>';
+          return;
+        }
+        for (const a of data.actions) {
+          const item = document.createElement('div');
+          item.className = 'act-item';
+          item.innerHTML = `<div class="act-top"><span></span><span class="act-time"></span></div><div class="act-desc"></div>`;
+          item.querySelector('.act-top span:first-child').textContent = a.tool.toUpperCase();
+          item.querySelector('.act-time').textContent = a.time;
+          item.querySelector('.act-desc').textContent = a.summary;
+          el.append(item);
+        }
+      };
+      renderList(document.getElementById('nowBody'));
+      renderList(document.getElementById('activityBody'));
+    }
+  };
+
+  const sendPrompt = () => {
+    const inp = document.getElementById('cmdInput');
+    const txt = inp.value.trim();
+    if (!txt) return;
+    inp.value = '';
+    post('prompt', { text: txt });
+  };
+  document.getElementById('btnSend').onclick = sendPrompt;
+  document.getElementById('cmdInput').addEventListener('keydown', e => { if (e.key === 'Enter') sendPrompt(); });
+  document.getElementById('modelSelect').onchange = (e) => post('set_model', { model: e.target.value });
+  document.getElementById('btnNew').onclick = () => post('new_session');
+  document.getElementById('btnMemory').onclick = () => post('open_memory');
+  document.getElementById('btnClearOverlay').onclick = () => post('clear_overlay');
+  document.getElementById('btnRefreshQuota').onclick = () => post('refresh_quota');
+  document.getElementById('btnStop').onclick = () => post('stop');
+  document.getElementById('btnMic').onclick = () => post('ptt');
+  document.getElementById('btnHandsFree').onclick = () => post('toggle_handsfree');
+  document.getElementById('btnVision').onclick = () => post('toggle_visual');
+  document.getElementById('btnSensitive').onclick = () => post('toggle_sensitive');
+  document.getElementById('btnAutoAllow').onclick = () => post('toggle_auto');
+  document.getElementById('btnCollapse').onclick = () => post('collapse');
+
+  const sendApproval = (decision) => {
+    document.getElementById('approvalBanner').classList.remove('show');
+    post('approval_decision', { decision });
+  };
+  document.getElementById('btnApprAllow').onclick = () => sendApproval('allow');
+  document.getElementById('btnApprTask').onclick = () => sendApproval('task');
+  document.getElementById('btnApprSession').onclick = () => sendApproval('session');
+  document.getElementById('btnApprDeny').onclick = () => sendApproval('deny');
+
+  const settingsDrawer = document.getElementById('settingsDrawer');
+  const activityDrawer = document.getElementById('activityDrawer');
+  document.getElementById('btnSettings').onclick = () => { activityDrawer.classList.remove('open'); settingsDrawer.classList.toggle('open'); };
+  document.getElementById('btnActivity').onclick = () => { settingsDrawer.classList.remove('open'); activityDrawer.classList.toggle('open'); };
+  document.getElementById('closeSettings').onclick = () => settingsDrawer.classList.remove('open');
+  document.getElementById('closeActivity').onclick = () => activityDrawer.classList.remove('open');
+
+  document.getElementById('chkAdhd').onchange = (e) => post('set_adhd', { enabled: e.target.checked });
+  document.getElementById('chkVisual').onchange = (e) => post('toggle_visual', { enabled: e.target.checked });
+  document.getElementById('chkFocus').onchange = (e) => post('toggle_focus', { enabled: e.target.checked });
+  document.querySelectorAll('.swatch').forEach(sw => {
+    sw.onclick = () => { applyAccent(sw.dataset.hex); post('set_accent', { hex: sw.dataset.hex }); };
+  });
+
+  post('ready');
+})();
+</script>
+</body>
+</html>
