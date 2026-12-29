@@ -15,10 +15,39 @@ public sealed class SafetyPolicyTests
             var res = policy.ValidateToolCall(tool, new JsonObject());
             Assert.False(res.Allowed);
         }
-        foreach (var tool in new[] { "windows", "window", "look", "act", "launch", "memory_read", "memory_save", "key_burst", "repeat_until" })
+        foreach (var tool in new[] { "windows", "window", "look", "act", "launch", "memory_read", "memory_save", "key_burst", "repeat_until", "screen_write", "screen_clear", "pilot_cursor" })
         {
             Assert.Contains(tool, policy.AllowedTools);
         }
+    }
+
+    [Fact]
+    public void PilotMcpToolTitle_Uses_SingleSourceOfTruth_And_Rejects_Blocked_Or_NonPilot()
+    {
+        var expected12 = new[]
+        {
+            "windows", "window", "look", "act", "launch",
+            "memory_read", "memory_save", "key_burst", "repeat_until",
+            "screen_write", "screen_clear", "pilot_cursor"
+        };
+
+        Assert.Equal(expected12.Length, SafetyPolicy.DefaultAllowedToolNames.Count);
+        foreach (var tool in expected12)
+        {
+            Assert.Contains(tool, SafetyPolicy.DefaultAllowedToolNames);
+            Assert.True(SafetyPolicy.IsPilotMcpToolTitle($"{SafetyPolicy.McpToolTitlePrefix}{tool}"));
+        }
+
+        foreach (var blocked in new[] { "notifications", "clipboard", "logs", "screenshot", "run_command", "write_file" })
+        {
+            Assert.DoesNotContain(blocked, SafetyPolicy.DefaultAllowedToolNames);
+            Assert.False(SafetyPolicy.IsPilotMcpToolTitle($"{SafetyPolicy.McpToolTitlePrefix}{blocked}"));
+        }
+
+        Assert.False(SafetyPolicy.IsPilotMcpToolTitle(null));
+        Assert.False(SafetyPolicy.IsPilotMcpToolTitle(""));
+        Assert.False(SafetyPolicy.IsPilotMcpToolTitle("windows"));
+        Assert.False(SafetyPolicy.IsPilotMcpToolTitle("run_command"));
     }
 
     [Fact]

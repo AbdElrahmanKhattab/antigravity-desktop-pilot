@@ -4,6 +4,7 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using DesktopPilot.Core.Memory;
+using DesktopPilot.Core.Safety;
 
 namespace DesktopPilot.Core.Acp;
 
@@ -438,7 +439,7 @@ public sealed class AcpSessionClient : IAsyncDisposable
         else
         {
             // Safe default if no UI subscriber: allow only desktop-pilot MCP calls, deny everything else
-            bool isPilotMcp = title is "MCP Tool windows" or "MCP Tool window" or "MCP Tool look" or "MCP Tool act" or "MCP Tool launch" or "MCP Tool memory_read" or "MCP Tool memory_save" or "MCP Tool key_burst" or "MCP Tool repeat_until";
+            bool isPilotMcp = SafetyPolicy.IsPilotMcpToolTitle(title);
             chosenOption = optionsList.FirstOrDefault(o =>
                 o.OptionId.Contains(isPilotMcp ? "allow" : "deny", StringComparison.OrdinalIgnoreCase)).OptionId
                 ?? optionsList.LastOrDefault().OptionId

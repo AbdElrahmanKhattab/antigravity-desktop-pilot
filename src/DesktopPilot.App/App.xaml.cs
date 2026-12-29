@@ -594,11 +594,7 @@ public partial class App : System.Windows.Application
         return defaultValue;
     }
 
-    private static bool IsPilotMcpTool(string title) => title is
-        "MCP Tool windows" or "MCP Tool window" or "MCP Tool look" or
-        "MCP Tool act" or "MCP Tool launch" or "MCP Tool memory_read" or "MCP Tool memory_save" or
-        "MCP Tool key_burst" or "MCP Tool repeat_until" or
-        "MCP Tool screen_write" or "MCP Tool screen_clear" or "MCP Tool pilot_cursor";
+    private static bool IsPilotMcpTool(string title) => SafetyPolicy.IsPilotMcpToolTitle(title);
 
     private async Task ResetSessionAsync()
     {

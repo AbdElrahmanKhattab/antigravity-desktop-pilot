@@ -91,7 +91,19 @@ public sealed class SafetyPolicy
     public bool AllowGuardedForeground { get; set; }
     public int MaxImagesPerTurn { get; set; } = 2;
 
+    public const string McpToolTitlePrefix = "MCP Tool ";
+
+    public static IReadOnlySet<string> DefaultAllowedToolNames => DefaultAllowedTools;
+
     public IReadOnlySet<string> AllowedTools => DefaultAllowedTools;
+
+    public static bool IsPilotMcpToolTitle(string? title)
+    {
+        if (string.IsNullOrWhiteSpace(title) || !title.StartsWith(McpToolTitlePrefix, StringComparison.Ordinal))
+            return false;
+        var toolName = title[McpToolTitlePrefix.Length..];
+        return DefaultAllowedTools.Contains(toolName);
+    }
 
     public static bool VerifyEngineSha256(string exePath, string expectedHex = ExpectedNexusSha256)
     {
