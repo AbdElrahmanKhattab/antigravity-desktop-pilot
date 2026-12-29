@@ -973,13 +973,50 @@ public sealed class McpBridgeServer : IAsyncDisposable
     private async Task HandleLaunchFocusAndOverlayAsync(JsonObject? targs, JsonObject resp, CancellationToken ct)
     {
         var sc = resp["result"]?["structuredContent"] as JsonObject;
-        if (sc is null) return;
+        var app = targs?["app"]?.GetValue<string?>() ?? "app";
+        var filterHint = Path.GetFileNameWithoutExtension(app.Trim());
 
-        long hwnd = TryGetLong(sc["nativeWindow"]) ??
-                    TryGetLong(sc["bound"]) ??
-                    TryGetLong((sc["window"] as JsonObject)?["hwnd"]) ??
-                    TryGetLong(((sc["windows"] as JsonArray)?.FirstOrDefault() as JsonObject)?["hwnd"]) ??
-                    0;
+        long hwnd = sc is not null
+            ? (TryGetLong(sc["nativeWindow"]) ??
+               TryGetLong(sc["bound"]) ??
+               TryGetLong((sc["window"] as JsonObject)?["hwnd"]) ??
+               TryGetLong(((sc["windows"] as JsonArray)?.FirstOrDefault() as JsonObject)?["hwnd"]) ??
+               0)
+            : 0;
+
+        // If launching into an already-running browser (e.g. Brave new tab), Nexus may omit hwnd.
+        // Resolve the real hwnd locally (< 100ms) when desktop focus/overlay hooks are active
+        // so the LLM never wastes an extra windows() round-trip!
+        bool hasDesktopHooks = BringLaunchedAppsToFront || LaunchedWindowActivated is not null || WindowRectResolver is not null;
+        if (hwnd <= 0 && hasDesktopHooks && !string.IsNullOrWhiteSpace(filterHint) && !filterHint.Contains(':'))
+        {
+            try
+            {
+                var winResp = await _backend.ForwardRequestAsync("tools/call", new JsonObject
+                {
+                    ["name"] = "windows",
+                    ["arguments"] = new JsonObject { ["filter"] = filterHint }
+                }, new JsonObject { ["internal_launch_resolve"] = true }, ct);
+
+                var wins = winResp["result"]?["structuredContent"]?["windows"] as JsonArray;
+                if (wins is not null)
+                {
+                    foreach (var w in wins)
+                    {
+                        if (w is not JsonObject wObj) continue;
+                        var title = wObj["title"]?.GetValue<string?>();
+                        var proc = wObj["process"]?.GetValue<string?>();
+                        if (SafetyPolicy.IsSensitiveWindow(title, proc)) continue;
+                        if (TryGetLong(wObj["hwnd"]) is long foundHwnd && foundHwnd > 0)
+                        {
+                            hwnd = foundHwnd;
+                            break;
+                        }
+                    }
+                }
+            }
+            catch { }
+        }
 
         if (hwnd <= 0) return;
 
@@ -991,34 +1028,50 @@ public sealed class McpBridgeServer : IAsyncDisposable
         {
             try
             {
-                LaunchedWindowActivated?.Invoke(hwnd);
-                await _backend.ForwardRequestAsync("tools/call", new JsonObject
-                {
-                    ["name"] = "window",
-                    ["arguments"] = new JsonObject
+                // Local Win32 SetForegroundWindow (< 5ms) avoids an extra Nexus window(front) RPC round-trip
+                if (LaunchedWindowActivated is not null)
+                    LaunchedWindowActivated(hwnd);
+                else
+                    await _backend.ForwardRequestAsync("tools/call", new JsonObject
                     {
-                        ["action"] = "front",
-                        ["hwnd"] = hwnd
-                    }
-                }, new JsonObject { ["internal"] = true }, ct);
+                        ["name"] = "window",
+                        ["arguments"] = new JsonObject
+                        {
+                            ["action"] = "front",
+                            ["hwnd"] = hwnd
+                        }
+                    }, new JsonObject { ["internal"] = true }, ct);
             }
             catch { }
         }
 
-            if (WindowRectResolver?.Invoke(hwnd) is { W: > 0, H: > 0 } rect)
+        // Append resolved hwnd into the text response so the LLM can call look(window=hwnd) directly
+        if (resp["result"]?["content"] is JsonArray contentArr)
+        {
+            var firstText = contentArr.OfType<JsonObject>()
+                .FirstOrDefault(c => string.Equals(c["type"]?.GetValue<string?>(), "text", StringComparison.OrdinalIgnoreCase));
+            var existing = firstText?["text"]?.GetValue<string?>() ?? "";
+            if (!existing.Contains(hwnd.ToString(), StringComparison.Ordinal))
             {
-                var app = targs?["app"]?.GetValue<string?>() ?? "app";
-                SafeRaiseOverlayIntent(new OverlayIntent(
-                    $"Opened {app}",
-                    rect.X,
-                    rect.Y,
-                    rect.W,
-                    rect.H,
-                    ControlType: null,
-                    StepNumber: NextTurnStep(),
-                    Verb: "open",
-                    Mood: CursorMood.Acting));
+                var tag = $"\n[RESOLVED_WINDOW hwnd={hwnd} app={filterHint}]";
+                if (firstText is not null) firstText["text"] = existing + tag;
+                else contentArr.Add(new JsonObject { ["type"] = "text", ["text"] = tag.TrimStart() });
             }
+        }
+
+        if (WindowRectResolver?.Invoke(hwnd) is { W: > 0, H: > 0 } rect)
+        {
+            SafeRaiseOverlayIntent(new OverlayIntent(
+                $"Opened {app}",
+                rect.X,
+                rect.Y,
+                rect.W,
+                rect.H,
+                ControlType: null,
+                StepNumber: NextTurnStep(),
+                Verb: "open",
+                Mood: CursorMood.Acting));
+        }
     }
 
     private void CheckAppVersionStaleness(JsonObject resp)
@@ -1596,23 +1649,66 @@ public sealed class McpBridgeServer : IAsyncDisposable
             .Where(s => s.Length > 0)
             .ToList() ?? new List<string>();
         int delayMs = Math.Clamp(targs?["delay_ms"]?.GetValue<int?>() ?? 65, 40, 250);
+        bool stopOnStall = targs?["stop_on_stall"]?.GetValue<bool?>() ?? (keys.Count >= 4 && FrameThumbnailCapturer is not null);
+        var stopOnText = targs?["stop_on_text"]?.GetValue<string?>();
 
         if (WindowRectResolver?.Invoke(hwnd) is { W: > 0, H: > 0 } wrect)
             SafeRaiseOverlayIntent(new OverlayIntent($"key_burst ({keys.Count} keys)", wrect.X, wrect.Y, wrect.W, wrect.H, StepNumber: NextTurnStep(), Verb: "key", Mood: CursorMood.Acting));
 
-        _audit.Log("mcp_tool_call", new JsonObject { ["tool"] = "key_burst", ["hwnd"] = hwnd, ["count"] = keys.Count, ["delay_ms"] = delayMs });
-        var res = await _keyBurstInjector.SendBurstAsync(hwnd, keys, delayMs, () => IsStopped, ct);
-        InvalidateElementCache();
-        if (!string.IsNullOrWhiteSpace(res.Error))
-            return ErrorResp(idNode, -32003, res.Error);
+        _audit.Log("mcp_tool_call", new JsonObject { ["tool"] = "key_burst", ["hwnd"] = hwnd, ["count"] = keys.Count, ["delay_ms"] = delayMs, ["stop_on_stall"] = stopOnStall });
 
-        var summary = $"key_burst: sent={res.KeysSent}/{keys.Count} focusAborted={res.AbortedByFocusChange} stopAborted={res.AbortedByStop}";
+        int totalSent = 0;
+        bool focusAborted = false;
+        bool stopAborted = false;
+        string? stoppedBy = null;
+
+        if (stopOnStall && FrameThumbnailCapturer is not null && keys.Count >= 4)
+        {
+            var stuck = new FrameStuckDetector(diffThreshold: 1.5, stuckAfterCount: 2);
+            if (FrameThumbnailCapturer(hwnd) is { Length: FrameStuckDetector.FrameLength } baseThumb)
+                stuck.RecordAction(baseThumb);
+
+            const int chunkSize = 2;
+            for (int offset = 0; offset < keys.Count; offset += chunkSize)
+            {
+                var slice = keys.Skip(offset).Take(chunkSize).ToList();
+                var res = await _keyBurstInjector.SendBurstAsync(hwnd, slice, delayMs, () => IsStopped, ct);
+                totalSent += res.KeysSent;
+                if (!string.IsNullOrWhiteSpace(res.Error))
+                    return ErrorResp(idNode, -32003, res.Error);
+                if (res.AbortedByStop) { stopAborted = true; stoppedBy = "estop"; break; }
+                if (res.AbortedByFocusChange) { focusAborted = true; stoppedBy = "focus_lost"; break; }
+
+                if (FrameThumbnailCapturer(hwnd) is { Length: FrameStuckDetector.FrameLength } afterThumb &&
+                    stuck.RecordAction(afterThumb))
+                {
+                    stoppedBy = "stall";
+                    break;
+                }
+            }
+        }
+        else
+        {
+            var res = await _keyBurstInjector.SendBurstAsync(hwnd, keys, delayMs, () => IsStopped, ct);
+            totalSent = res.KeysSent;
+            focusAborted = res.AbortedByFocusChange;
+            stopAborted = res.AbortedByStop;
+            if (!string.IsNullOrWhiteSpace(res.Error))
+                return ErrorResp(idNode, -32003, res.Error);
+        }
+
+        InvalidateElementCache();
+
+        var stopTag = string.IsNullOrWhiteSpace(stoppedBy) ? "" : $" stoppedBy={stoppedBy}";
+        var summary = $"key_burst: sent={totalSent}/{keys.Count} focusAborted={focusAborted} stopAborted={stopAborted}{stopTag}";
 
         bool observeAfter = targs?["observe_after"]?.GetValue<bool?>() == true ||
                             targs?["within"] is not null ||
-                            !string.IsNullOrWhiteSpace(targs?["query"]?.GetValue<string?>());
+                            !string.IsNullOrWhiteSpace(targs?["query"]?.GetValue<string?>()) ||
+                            !string.IsNullOrWhiteSpace(stopOnText) ||
+                            stoppedBy == "stall";
 
-        if (observeAfter && !res.AbortedByStop && !res.AbortedByFocusChange && hwnd > 0)
+        if (observeAfter && !stopAborted && !focusAborted && hwnd > 0)
         {
             var lookArgs = new JsonObject
             {
@@ -1633,6 +1729,11 @@ public sealed class McpBridgeServer : IAsyncDisposable
 
             CacheElementBounds(lookResp);
             var obsText = ExtractTextFromContent(lookResp);
+            if (!string.IsNullOrWhiteSpace(stopOnText) &&
+                obsText.Contains(stopOnText, StringComparison.OrdinalIgnoreCase))
+            {
+                summary += $" matchedStopText=\"{stopOnText}\"";
+            }
             if (!string.IsNullOrWhiteSpace(obsText))
             {
                 var trimmed = obsText.Length > 2400 ? obsText[..2400] + "…" : obsText;
@@ -2011,6 +2112,8 @@ public sealed class McpBridgeServer : IAsyncDisposable
                 ["window"] = new JsonObject { ["type"] = "integer" },
                 ["keys"] = new JsonObject { ["type"] = "array", ["items"] = new JsonObject { ["type"] = "string" } },
                 ["delay_ms"] = new JsonObject { ["type"] = "integer" },
+                ["stop_on_stall"] = new JsonObject { ["type"] = "boolean", ["description"] = "If true (default for >=4 keys), stops the burst early if two consecutive local pixel-diff checks detect no board/screen change." },
+                ["stop_on_text"] = new JsonObject { ["type"] = "string", ["description"] = "Optional UIA text condition to flag when checking post-burst state (e.g. 'Game over')." },
                 ["observe_after"] = new JsonObject { ["type"] = "boolean", ["description"] = "If true, immediately reads compact UIA elements after the burst and returns them in the same response." },
                 ["within"] = new JsonObject { ["type"] = "integer", ["description"] = "Optional UIA container index to scope the post-burst UIA read-back (e.g. game board container)." },
                 ["query"] = new JsonObject { ["type"] = "string", ["description"] = "Optional UIA filter query for post-burst read-back." },

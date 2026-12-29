@@ -509,6 +509,76 @@ public partial class App : System.Windows.Application
             : "Session Auto-Allow OFF — normal confirmation gates active");
     }
 
+    private async Task<string?> TryRunLocalBrowserFastPathAsync(BrowserFastPathIntent intent, TurnTelemetryRecorder telemetry)
+    {
+        if (_bridge is null || _sensitiveState?.IsActive == true) return null;
+        try
+        {
+            var fpSw = Stopwatch.StartNew();
+            _hudWindow?.SetCornerAutoShrink(true);
+            _pill?.AddStepChip($"fast-open {intent.BrowserApp}");
+            _overlay?.ShowTopStatus($"fast-open {intent.BrowserApp}", CursorMood.Acting, stepNumber: 1, showEscHint: true);
+
+            // Execute through McpBridgeServer so SafetyPolicy, AuditLogger, hwnd resolution, and focus all apply!
+            var launchResp = await _bridge.ProcessJsonRpcAsync(new System.Text.Json.Nodes.JsonObject
+            {
+                ["jsonrpc"] = "2.0",
+                ["id"] = 90001,
+                ["method"] = "tools/call",
+                ["params"] = new System.Text.Json.Nodes.JsonObject
+                {
+                    ["name"] = "launch",
+                    ["arguments"] = new System.Text.Json.Nodes.JsonObject
+                    {
+                        ["app"] = intent.BrowserApp,
+                        ["args"] = intent.Url,
+                        ["wait_s"] = 2
+                    }
+                }
+            }, CancellationToken.None);
+
+            if (launchResp?["error"] is not null) return null;
+
+            var launchText = launchResp?["result"]?["content"]?[0]?["text"]?.GetValue<string?>() ?? "";
+            var m = System.Text.RegularExpressions.Regex.Match(launchText, @"hwnd=(\d+)");
+            if (!m.Success || !long.TryParse(m.Groups[1].Value, out long hwnd) || hwnd <= 0)
+                return null;
+
+            var lookArgs = new System.Text.Json.Nodes.JsonObject
+            {
+                ["window"] = hwnd,
+                ["show"] = "elements",
+                ["max_elements"] = 45
+            };
+            if (!string.IsNullOrWhiteSpace(intent.SearchQuery))
+                lookArgs["query"] = intent.SearchQuery;
+
+            var lookResp = await _bridge.ProcessJsonRpcAsync(new System.Text.Json.Nodes.JsonObject
+            {
+                ["jsonrpc"] = "2.0",
+                ["id"] = 90002,
+                ["method"] = "tools/call",
+                ["params"] = new System.Text.Json.Nodes.JsonObject
+                {
+                    ["name"] = "look",
+                    ["arguments"] = lookArgs
+                }
+            }, CancellationToken.None);
+
+            fpSw.Stop();
+            telemetry.RecordToolExecution("local_browser_fastpath", fpSw.ElapsedMilliseconds);
+            var uiaText = lookResp?["result"]?["content"]?[0]?["text"]?.GetValue<string?>() ?? "";
+            if (uiaText.Length > 2600) uiaText = uiaText[..2600] + "…";
+
+            return $"[PRE_EXECUTED_BROWSER_CONTEXT: DesktopPilot ALREADY opened {intent.BrowserApp} to {intent.Url} locally in {fpSw.ElapsedMilliseconds}ms (hwnd={hwnd}). DO NOT call launch() or windows() again — act directly on the live UIA elements below!]\n{uiaText}";
+        }
+        catch (Exception ex)
+        {
+            DiagnosticErrorLogger.Shared.Log("LocalBrowserFastPath", ex);
+            return null;
+        }
+    }
+
     private static bool ResolveUseMinimalCustomAgent(bool defaultValue)
     {
         var env = Environment.GetEnvironmentVariable("PILOT_CUSTOM_AGENT");
@@ -641,6 +711,17 @@ public partial class App : System.Windows.Application
             if (_sensitiveState?.ActiveScope is { } activeScope && activeScope.RedactionOptions.RedactPrompts)
             {
                 prompt = _sensitiveState.Redactor.Redact(prompt, activeScope.RedactionOptions);
+            }
+
+            // Local Zero-LLM Browser Fast-Path (strictly disabled in Sensitive Session):
+            // Opens the browser + URL and pre-reads UIA locally (~2s, 0 LLM calls) to skip 3-4 cloud round-trips!
+            if (_sensitiveState?.IsActive != true &&
+                BrowserFastPathParser.TryParse(prompt, out var fastBrowser) &&
+                fastBrowser is not null)
+            {
+                var preContext = await TryRunLocalBrowserFastPathAsync(fastBrowser, telemetry);
+                if (!string.IsNullOrWhiteSpace(preContext))
+                    prompt = $"{preContext}\n\n[User Request]\n{prompt}";
             }
 
             prompt = AdhdPromptFormatter.Apply(prompt, _prefs.AdhdModeEnabled);
