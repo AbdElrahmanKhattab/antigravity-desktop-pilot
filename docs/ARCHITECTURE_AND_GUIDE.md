@@ -71,7 +71,7 @@ flowchart LR
 | **`src/DesktopPilot.Core/Safety/SafetyPolicy.cs`** | Enforces the 12-tool allowlist, blocks shells/interpreters and `file:`/`javascript:`/`data:` URIs, validates `window`, `launch`, `act`, `key_burst`, `repeat_until`, `screen_write`, `screen_clear`, `pilot_cursor`, `memory_read`, `memory_save`, guards visual fallback & foreground hand-off, and flags English + Arabic irreversible keywords. |
 | **`src/DesktopPilot.Core/Privacy/SensitiveScope.cs`** & **`RedactionEngine.cs`** | Multi-monitor DPI-aware `ScopeRect` containment math, `SensitiveSessionState`, and Unicode-normalized Arabic/English regex redaction (`[PHONE_1]`, `[EMAIL_1]`, `[URL_1]`, `[CARD_1]`, `[TERM_1]`). |
 | **`src/DesktopPilot.Core/Memory/AppMemoryStore.cs`** & **`AppVersionDetector.cs`** | Reads/writes versioned per-app markdown workflows (`<APP>.md`), detects binary version changes to mark stale workflows, seeds starter workflows, retrieves top 1–2 relevant sections (`<= 1800` chars), and rejects secrets. |
-| **`src/DesktopPilot.Core/Settings/UserPreferences.cs`** | Persists non-sensitive user preferences (`SelectedModel`, `VisualFallbackEnabled`, `BringLaunchedAppsToFront`, `EnableWindowsToasts`, orb coordinates) to `%LOCALAPPDATA%\AntigravityDesktopPilot\preferences.json`. |
+| **`src/DesktopPilot.Core/Settings/UserPreferences.cs`** | Persists non-sensitive user preferences (`SelectedModel`, `VisualFallbackEnabled`, `BringLaunchedAppsToFront`, `EnableWindowsToasts`, orb coordinates) to `%LOCALAPPDATA%\AntigravityDesktopPilot\settings.json`. |
 | **`src/DesktopPilot.Core/Voice/*.cs`** | `IVoiceInputProvider`, `WinMmAudioRecorder` (Win32 `winmm.dll` RAM-only 16 kHz PCM), and `WhisperNetVoiceProvider` (`Whisper.net 1.9.6` Vulkan/CPU bilingual Arabic/English). |
 | **`src/DesktopPilot.Core/Audit/AuditLogger.cs`** | Daily JSONL audit logger (`%LOCALAPPDATA%\AntigravityDesktopPilot\logs\audit-yyyy-MM-dd.jsonl`) with recursive secret/text redaction and RAM-only ring-buffer mode during Sensitive Sessions. |
 | **`src/DesktopPilot.Bridge/Program.cs`** | Entry point for `DesktopPilot.Bridge.exe` (`McpStdioBridgeClient.RunAsync`). |
@@ -136,7 +136,7 @@ When you want an uninterrupted autonomous session without clicking Allow on ever
   4. Toggle **`Auto-Allow This Session (No Prompts)`** in the system tray menu.
 - **What It Skips:** Interactive confirmation banners for MCP calls (`foreground=true`, unlisted `launch` apps, `window(action="close")`, >2 visual fallback images, irreversible keywords) and ACP non-pilot tool prompts. Every auto-approved action is still recorded in `audit-yyyy-MM-dd.jsonl` as `mcp_tool_auto_allowed` or `acp_permission_auto_allowed`.
 - **Non-Negotiable Safety Invariants:**
-  - **Never persisted** to `preferences.json` — always starts OFF on every app launch.
+  - **Never persisted** to `settings.json` — always starts OFF on every app launch.
   - **Automatically revoked** on `+ New` (`/new`), **Emergency Stop (`Ctrl+Alt+F12`)**, entering **Sensitive Session**, or app exit.
   - **Blocked during Sensitive Session** (`SetSessionAutoAllow(true)` returns `false`).
   - **Hard blocks stay enforced:** Shells/interpreters (`powershell.exe`, `cmd.exe`, `python.exe`, etc.), unsafe URIs (`file:`, `javascript:`, `data:`), blocked Nexus tools (`notifications`, `clipboard`, `logs`, `screenshot`), and sensitive windows (password managers, UAC, banking) remain hard-blocked even when Session Auto-Allow is active.
@@ -204,5 +204,5 @@ Sensitive Session is a temporary, non-persisted per-session privacy boundary act
 - `DesktopPilot.App.exe --voice-bench [audioDir] | Out-Host`: Benchmarks local `Whisper.net` model load and transcription across `cmd1.wav`..`cmd5.wav` (also supports `PILOT_VOICE_BENCH_DIR`).
 
 ### Local Data & Clean Uninstall
-- **Runtime Data Directory:** `%LOCALAPPDATA%\AntigravityDesktopPilot\` (`logs\`, `app-memory\`, `acp-workspace\`, `nexus-state\`, `preferences.json`, `analytics.jsonl`).
+- **Runtime Data Directory:** `%LOCALAPPDATA%\AntigravityDesktopPilot\` (`logs\`, `app-memory\`, `acp-workspace\`, `nexus-state\`, `settings.json`, `analytics.jsonl`).
 - **Uninstall / Rollback:** Close `DesktopPilot.App.exe` and delete the project folder plus `%LOCALAPPDATA%\AntigravityDesktopPilot\`. No registry keys, scheduled tasks, services, `PATH` entries, browser extensions, or Antigravity config files are ever created.

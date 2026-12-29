@@ -52,6 +52,14 @@ public sealed class PreferencesQuotaAndOverlayTests
     }
 
     [Fact]
+    public void UserPreferencesStore_DefaultPath_Uses_SettingsJson()
+    {
+        var defaultStore = new UserPreferencesStore();
+        Assert.Equal("settings.json", Path.GetFileName(defaultStore.FilePath));
+        Assert.Contains("AntigravityDesktopPilot", defaultStore.FilePath, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
     public void SessionQuotaTracker_Tracks_Session_Daily_And_Health()
     {
         var temp = Path.Combine(Path.GetTempPath(), $"dp-quota-{Guid.NewGuid():N}");
