@@ -1462,7 +1462,7 @@ public partial class App : System.Windows.Application
         {
             await using var acp = new AcpSessionClient(workspaceDir: Path.Combine(tempDir, "acp"), memory: memory)
             {
-                UseMinimalCustomAgent = ResolveUseMinimalCustomAgent(defaultValue: true)
+                UseMinimalCustomAgent = ResolveUseMinimalCustomAgent(defaultValue: false)
             };
             var toolCalls = new List<string>();
             acp.ToolCallReceived += t => toolCalls.Add(t);

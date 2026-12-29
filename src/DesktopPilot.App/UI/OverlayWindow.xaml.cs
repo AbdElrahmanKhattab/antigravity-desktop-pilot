@@ -549,10 +549,18 @@ public partial class OverlayWindow : Window
                 ScreenMessageTitle.Visibility = Visibility.Collapsed;
             }
 
+            // Reset explicit geometry so switching between circle/square and rectangle/pill never retains stale dimensions
+            ScreenMessageBorder.Width = double.NaN;
+            ScreenMessageBorder.Height = double.NaN;
+            ScreenMessageBorder.MinWidth = 0;
+            ScreenMessageBorder.MinHeight = 0;
+            ScreenMessageBorder.VerticalAlignment = VerticalAlignment.Top;
+            ScreenMessageText.VerticalAlignment = VerticalAlignment.Center;
+
             bool isMultiLine = cmd.Text.Contains('\n') || cmd.Text.Length > 52 || !string.IsNullOrWhiteSpace(cmd.Title);
             if (cmd.Style == "minimal")
             {
-                ScreenMessageBorder.CornerRadius = new CornerRadius(12);
+                ScreenMessageBorder.CornerRadius = new CornerRadius(10);
                 ScreenMessageBorder.Padding = new Thickness(16, 8, 16, 8);
                 ScreenMessageBorder.MaxWidth = 1040;
                 ScreenMessageText.TextAlignment = TextAlignment.Center;
@@ -564,29 +572,59 @@ public partial class OverlayWindow : Window
                     Opacity = 0.9
                 };
             }
+            else if (cmd.Style == "rectangle")
+            {
+                ScreenMessageBorder.CornerRadius = new CornerRadius(8);
+                ScreenMessageBorder.Padding = new Thickness(20, 14, 20, 14);
+                ScreenMessageBorder.MaxWidth = 520;
+                ScreenMessageText.TextAlignment = isArabic ? TextAlignment.Right : TextAlignment.Left;
+                ScreenMessageText.Effect = null;
+            }
+            else if (cmd.Style == "square")
+            {
+                double side = Math.Clamp(160 + cmd.Text.Length * 1.15, 200, 340);
+                ScreenMessageBorder.Width = side;
+                ScreenMessageBorder.Height = side;
+                ScreenMessageBorder.MaxWidth = side;
+                ScreenMessageBorder.CornerRadius = new CornerRadius(8);
+                ScreenMessageBorder.Padding = new Thickness(18, 16, 18, 16);
+                ScreenMessageText.TextAlignment = TextAlignment.Center;
+                ScreenMessageText.Effect = null;
+            }
+            else if (cmd.Style == "circle")
+            {
+                double diameter = Math.Clamp(170 + cmd.Text.Length * 1.25, 200, 340);
+                ScreenMessageBorder.Width = diameter;
+                ScreenMessageBorder.Height = diameter;
+                ScreenMessageBorder.MaxWidth = diameter;
+                ScreenMessageBorder.CornerRadius = new CornerRadius(diameter / 2.0);
+                ScreenMessageBorder.Padding = new Thickness(24, 20, 24, 20);
+                ScreenMessageText.TextAlignment = TextAlignment.Center;
+                ScreenMessageText.Effect = null;
+            }
             else if (cmd.Style == "card")
             {
-                ScreenMessageBorder.CornerRadius = new CornerRadius(22);
-                ScreenMessageBorder.Padding = new Thickness(28, 20, 28, 20);
-                ScreenMessageBorder.MaxWidth = 820;
-                ScreenMessageText.TextAlignment = TextAlignment.Left;
+                ScreenMessageBorder.CornerRadius = new CornerRadius(20);
+                ScreenMessageBorder.Padding = new Thickness(24, 18, 24, 18);
+                ScreenMessageBorder.MaxWidth = 760;
+                ScreenMessageText.TextAlignment = isArabic ? TextAlignment.Right : TextAlignment.Left;
                 ScreenMessageText.Effect = null;
             }
             else if (cmd.Style == "subtitle")
             {
-                ScreenMessageBorder.CornerRadius = new CornerRadius(18);
-                ScreenMessageBorder.Padding = new Thickness(32, 14, 32, 14);
+                ScreenMessageBorder.CornerRadius = new CornerRadius(16);
+                ScreenMessageBorder.Padding = new Thickness(30, 12, 30, 12);
                 ScreenMessageBorder.MaxWidth = 1020;
                 ScreenMessageText.TextAlignment = TextAlignment.Center;
                 ScreenMessageText.Effect = null;
             }
             else
             {
-                double padH = Math.Clamp(cmd.FontSize * 1.05, 24, 58);
-                double padV = Math.Clamp(cmd.FontSize * 0.42, 12, 26);
-                ScreenMessageBorder.CornerRadius = new CornerRadius(isMultiLine ? 30 : 999);
+                double padH = Math.Clamp(cmd.FontSize * 1.05, 22, 54);
+                double padV = Math.Clamp(cmd.FontSize * 0.40, 10, 24);
+                ScreenMessageBorder.CornerRadius = new CornerRadius(isMultiLine ? 28 : 999);
                 ScreenMessageBorder.Padding = new Thickness(padH, padV, padH, padV);
-                ScreenMessageBorder.MaxWidth = 1060;
+                ScreenMessageBorder.MaxWidth = 1020;
                 ScreenMessageText.TextAlignment = TextAlignment.Center;
                 ScreenMessageText.Effect = null;
             }

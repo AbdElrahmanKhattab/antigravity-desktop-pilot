@@ -1919,26 +1919,38 @@ public sealed class McpBridgeServer : IAsyncDisposable
         var title = targs?["title"]?.GetValue<string?>()?.Trim();
         if (string.IsNullOrWhiteSpace(title)) title = null;
 
-        var rawStyle = (targs?["style"]?.GetValue<string?>() ?? "").Trim().ToLowerInvariant();
-        if (string.IsNullOrEmpty(rawStyle))
-            rawStyle = (text.Contains('\n') || text.Length > 75 || title is not null) ? "card" : "pill";
-        var style = rawStyle is "pill" or "card" or "subtitle" or "minimal" ? rawStyle : "pill";
+        var rawStyle = targs?["style"]?.GetValue<string?>() ?? targs?["shape"]?.GetValue<string?>();
+        var style = OverlayShapeParser.Parse(rawStyle, text, title);
 
         var defaultBg = style == "minimal" ? "#00000000" : "#F20A0A0C";
-        var textColor = OverlayColorParser.ParseHex(
-            targs?["text_color"]?.GetValue<string?>() ?? targs?["color"]?.GetValue<string?>(),
-            "#F8FAFC");
-        var bgColor = OverlayColorParser.ParseHex(
-            targs?["bg_color"]?.GetValue<string?>() ?? targs?["background"]?.GetValue<string?>() ?? targs?["background_color"]?.GetValue<string?>(),
-            defaultBg);
-        var borderRaw = targs?["border_color"]?.GetValue<string?>();
+        var rawTextColor =
+            targs?["text_color"]?.GetValue<string?>() ??
+            targs?["textColor"]?.GetValue<string?>() ??
+            targs?["font_color"]?.GetValue<string?>() ??
+            targs?["fontColor"]?.GetValue<string?>() ??
+            targs?["fg_color"]?.GetValue<string?>() ??
+            targs?["color"]?.GetValue<string?>();
+        var rawBgColor =
+            targs?["bg_color"]?.GetValue<string?>() ??
+            targs?["bgColor"]?.GetValue<string?>() ??
+            targs?["background_color"]?.GetValue<string?>() ??
+            targs?["backgroundColor"]?.GetValue<string?>() ??
+            targs?["background"]?.GetValue<string?>() ??
+            targs?["bg"]?.GetValue<string?>() ??
+            targs?["fill"]?.GetValue<string?>();
+        var bgColor = OverlayColorParser.ParseHex(rawBgColor, defaultBg);
+        var textColor = OverlayColorParser.EnsureReadableContrast(
+            OverlayColorParser.ParseHex(rawTextColor, "#F8FAFC"),
+            bgColor);
+        var borderRaw = targs?["border_color"]?.GetValue<string?>() ?? targs?["borderColor"]?.GetValue<string?>();
         string? borderColor = string.IsNullOrWhiteSpace(borderRaw) ? null : OverlayColorParser.ParseHex(borderRaw, "#38BDF8");
 
         var defaultSize = style switch
         {
-            "card" => 22.0,
-            "subtitle" => 28.0,
-            _ => 42.0
+            "card" or "rectangle" or "square" => 20.0,
+            "circle" => 22.0,
+            "subtitle" => 26.0,
+            _ => 34.0
         };
         var fontSize = OverlayFontSizeParser.Parse(targs?["font_size"] ?? targs?["size"], defaultSize);
 
@@ -2069,7 +2081,8 @@ public sealed class McpBridgeServer : IAsyncDisposable
                 ["bg_color"] = new JsonObject { ["type"] = "string", ["description"] = "Background color name (e.g. black, dark, navy, transparent) or hex (#F20A0A0C)." },
                 ["border_color"] = new JsonObject { ["type"] = "string", ["description"] = "Optional border highlight color name or hex." },
                 ["font_size"] = new JsonObject { ["description"] = "Numeric font size (14..96) or preset: xs, small, medium, large, xl, giant." },
-                ["style"] = new JsonObject { ["type"] = "string", ["enum"] = new JsonArray("pill", "card", "subtitle", "minimal") },
+                ["style"] = new JsonObject { ["type"] = "string", ["enum"] = new JsonArray("pill", "card", "box", "rectangle", "square", "circle", "subtitle", "minimal"), ["description"] = "Visual shape: box/rectangle, square, circle, pill (oval), card, subtitle, or minimal." },
+                ["shape"] = new JsonObject { ["type"] = "string", ["description"] = "Alias for style (square, rectangle, box, circle, pill, card)." },
                 ["position"] = new JsonObject { ["type"] = "string", ["enum"] = new JsonArray("upper_center", "center", "top", "bottom", "top_left", "top_right", "bottom_left", "bottom_right", "near_cursor") },
                 ["x"] = new JsonObject { ["type"] = "integer", ["description"] = "Optional explicit screen X coordinate." },
                 ["y"] = new JsonObject { ["type"] = "integer", ["description"] = "Optional explicit screen Y coordinate." },

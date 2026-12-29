@@ -87,6 +87,84 @@ public static class OverlayColorParser
         }
         return false;
     }
+
+    /// <summary>
+    /// Prevents unreadable same-luminance overlays (e.g. black text on black background or white on white).
+    /// </summary>
+    public static string EnsureReadableContrast(string textHex, string bgHex)
+    {
+        if (!TryParseArgb(bgHex, out byte bgA, out byte bgR, out byte bgG, out byte bgB) || bgA < 120)
+            return textHex; // transparent background keeps user/caller text color
+
+        if (!TryParseArgb(textHex, out _, out byte tR, out byte tG, out byte tB))
+            return textHex;
+
+        double lBg = RelativeLuminance(bgR, bgG, bgB);
+        double lTxt = RelativeLuminance(tR, tG, tB);
+        double ratio = (Math.Max(lBg, lTxt) + 0.05) / (Math.Min(lBg, lTxt) + 0.05);
+        if (ratio >= 2.6) return textHex;
+
+        return lBg >= 0.45 ? "#0A0A0C" : "#F8FAFC";
+    }
+
+    private static double RelativeLuminance(byte r, byte g, byte b) =>
+        (0.2126 * (r / 255.0)) + (0.7152 * (g / 255.0)) + (0.0722 * (b / 255.0));
+
+    private static bool TryParseArgb(string hex, out byte a, out byte r, out byte g, out byte b)
+    {
+        a = 255; r = g = b = 0;
+        if (string.IsNullOrWhiteSpace(hex)) return false;
+        var h = hex.Trim().TrimStart('#');
+        try
+        {
+            if (h.Length == 3)
+            {
+                r = Convert.ToByte(new string(h[0], 2), 16);
+                g = Convert.ToByte(new string(h[1], 2), 16);
+                b = Convert.ToByte(new string(h[2], 2), 16);
+                return true;
+            }
+            if (h.Length == 6)
+            {
+                r = Convert.ToByte(h[..2], 16);
+                g = Convert.ToByte(h[2..4], 16);
+                b = Convert.ToByte(h[4..6], 16);
+                return true;
+            }
+            if (h.Length == 8)
+            {
+                a = Convert.ToByte(h[..2], 16);
+                r = Convert.ToByte(h[2..4], 16);
+                g = Convert.ToByte(h[4..6], 16);
+                b = Convert.ToByte(h[6..8], 16);
+                return true;
+            }
+        }
+        catch { }
+        return false;
+    }
+}
+
+public static class OverlayShapeParser
+{
+    public static string Parse(string? rawStyle, string text, string? title)
+    {
+        var norm = (rawStyle ?? "").Trim().ToLowerInvariant().Replace('-', '_').Replace(' ', '_');
+        if (string.IsNullOrEmpty(norm))
+            return (text.Contains('\n') || text.Length > 75 || title is not null) ? "card" : "pill";
+
+        return norm switch
+        {
+            "box" or "rect" or "rectangle" or "panel" => "rectangle",
+            "square" => "square",
+            "circle" or "round" or "dot" => "circle",
+            "pill" or "oval" or "capsule" => "pill",
+            "card" => "card",
+            "subtitle" or "caption" => "subtitle",
+            "minimal" or "plain" or "transparent" => "minimal",
+            _ => (text.Contains('\n') || text.Length > 75 || title is not null) ? "card" : "pill"
+        };
+    }
 }
 
 public static class OverlayFontSizeParser
