@@ -1321,27 +1321,71 @@ public partial class App : System.Windows.Application
         _handsFreeEngine.ReleaseMicOwner("hands-free");
     }
 
+    private readonly EmergencyStopCoordinator _emergencyStop = new();
+
     private async void TriggerEmergencyStop()
     {
-        StopHandsFreeVoiceAndWipe();
-        if (_recorder?.IsRecording == true)
+        try
         {
-            using var _ = _recorder.StopAndBuildWav();
-            _pill?.SetRecordingMode(false);
+            await ExecuteEmergencyStopAsync();
         }
-        if (_bridge is not null)
+        catch (Exception ex)
         {
-            _bridge.IsStopped = true;
-            _bridge.RevokeLeases();
+            _audit?.Log("emergency_stop_unhandled_error", new System.Text.Json.Nodes.JsonObject { ["error"] = ex.Message });
         }
-        if (_acp is not null) await _acp.CancelAsync();
-        if (_sensitiveState?.IsActive == true)
+    }
+
+    private Task ExecuteEmergencyStopAsync() => _emergencyStop.ExecuteAsync(
+        stopBridgeAndRevokeLeases: () =>
         {
-            await EndSensitiveSessionAsync();
+            if (_bridge is not null)
+            {
+                _bridge.IsStopped = true;
+                // RevokeLeases() already calls SetSessionAutoAllow(false).
+                _bridge.RevokeLeases();
+            }
+        },
+        stopHandsFreeVoice: StopHandsFreeVoiceAndWipe,
+        stopRecorder: () =>
+        {
+            if (_recorder?.IsRecording == true)
+            {
+                using var _ = _recorder.StopAndBuildWav();
+            }
+            InvokeOnUiThread(() => _pill?.SetRecordingMode(false));
+        },
+        clearOverlays: () => InvokeOnUiThread(() => _overlay?.ClearAllVisuals()),
+        cancelAcpAsync: _acp is not null ? () => _acp.CancelAsync() : null,
+        isSensitiveActive: () => _sensitiveState?.IsActive == true,
+        endSensitiveSessionAsync: EndSensitiveSessionAsync,
+        fallbackClearSensitive: () =>
+        {
+            _bridge?.EndSensitiveSessionAndClear();
+            InvokeOnUiThread(() =>
+            {
+                _overlay?.SetScopeBorder(null);
+                _pill?.SetSensitiveMode(false);
+            });
+        },
+        setStoppedUi: () => InvokeOnUiThread(() => _pill?.SetState("STOPPED", "#EF4444", readyForInput: true)),
+        logStopped: errors =>
+        {
+            var payload = errors.Count > 0
+                ? new System.Text.Json.Nodes.JsonObject { ["cleanupErrors"] = string.Join("; ", errors) }
+                : null;
+            _audit?.Log("emergency_stop_triggered", payload);
+        });
+
+    private void InvokeOnUiThread(Action action)
+    {
+        if (Dispatcher.HasShutdownStarted || Dispatcher.HasShutdownFinished)
+            return;
+        if (Dispatcher.CheckAccess())
+        {
+            action();
+            return;
         }
-        _overlay?.ClearAllVisuals();
-        _pill?.SetState("STOPPED", "#EF4444", readyForInput: true);
-        _audit?.Log("emergency_stop_triggered");
+        Dispatcher.Invoke(action);
     }
 
     private async Task ShutdownCleanlyAsync()
