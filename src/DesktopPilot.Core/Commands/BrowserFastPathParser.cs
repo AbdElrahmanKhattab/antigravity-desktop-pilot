@@ -11,7 +11,7 @@ public sealed record BrowserFastPathIntent(
 /// Detects clear, safe browser-open / web-search requests (English & Arabic)
 /// so DesktopPilot can launch and pre-read UIA locally in ~2s (0 LLM calls),
 /// eliminating 3-4 sequential cloud LLM round-trips.
-/// Strictly disabled during Sensitive Sessions and validates every URI via SafetyPolicy.
+/// Strictly disabled during Sensitive Sessions and validates every URI as http/https only.
 /// </summary>
 public static class BrowserFastPathParser
 {
@@ -23,12 +23,16 @@ public static class BrowserFastPathParser
         @"(https?://[^\s""'<>]+)",
         RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
+    private static readonly Regex BareDomainRegex = new(
+        @"^(?:www\.)?[a-z0-9](?:[a-z0-9\-]{0,61}[a-z0-9])?(?:\.[a-z]{2,12})(?:/[^\s]*)?$",
+        RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
     private static readonly Regex EnglishSearchRegex = new(
-        @"\bsearch(?:\s+google)?\s+(?:for\s+)?(?<q>.+?)(?=\s+(?:and\s+(?:play|open|click|find|buy|watch|read|scroll)|then\s+|in\s+(?:brave|chrome|edge))|$)",
+        @"\bsearch(?:\s+google)?\s+(?:for\s+)?(?<q>[^,;\n]+?)(?=\s*(?:,|;|\.(?:\s|$)|(?:\band\s+(?:go|play|open|click|find|buy|watch|read|scroll|try|select|start)\b)|\bthen\b|\bin\s+(?:brave|chrome|edge|firefox)\b)|$)",
         RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
     private static readonly Regex ArabicSearchRegex = new(
-        @"(?:وابحث|ابحث|دور|سيرش)\s+(?:عن\s+)?(?<q>.+?)(?=\s+(?:والعب|وافتح|وادخل|ودوس|ثم)|$)",
+        @"(?:وابحث|ابحث|دور|سيرش)\s+(?:عن\s+)?(?<q>[^,؛،\n]+?)(?=\s*(?:,|؛|،|\.(?:\s|$)|(?:والعب|وافتح|وادخل|ودوس|وحاول|ثم))|$)",
         RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
     private static bool IsSafeHttpUrl(string url) =>
@@ -59,7 +63,7 @@ public static class BrowserFastPathParser
             return true;
         }
 
-        // 2. Search query (English or Arabic)
+        // 2. Search query (English or Arabic), stopping cleanly at commas / conjunctions
         string? query = null;
         var enMatch = EnglishSearchRegex.Match(trimmed);
         if (enMatch.Success)
@@ -73,9 +77,17 @@ public static class BrowserFastPathParser
 
         if (string.IsNullOrWhiteSpace(query)) return false;
 
-        // Clean leading articles/fillers ("the 2048 game" -> "2048 game")
-        query = Regex.Replace(query.Trim().Trim('"', '\'', '.', '?', '!'), @"^(?:the|a|an)\s+", "", RegexOptions.IgnoreCase).Trim();
+        query = Regex.Replace(query.Trim().Trim('"', '\'', '.', '?', '!', ',', ';'), @"^(?:the|a|an)\s+", "", RegexOptions.IgnoreCase).Trim();
         if (query.Length < 2 || query.Length > 120) return false;
+
+        // If the extracted target is itself a bare domain (e.g. "chess.com"), open it directly!
+        if (BareDomainRegex.IsMatch(query))
+        {
+            var directUrl = $"https://{query}";
+            if (!IsSafeHttpUrl(directUrl)) return false;
+            intent = new BrowserFastPathIntent(browserApp, directUrl, null);
+            return true;
+        }
 
         var searchUrl = $"https://www.google.com/search?q={Uri.EscapeDataString(query)}";
         if (!IsSafeHttpUrl(searchUrl)) return false;

@@ -39,6 +39,7 @@ public partial class HudWindow : Window
     public event Func<Task>? QuotaRefreshRequested;
     public event Action? MemoryViewerRequested;
     public event Action? StopRequested;
+    public event Action? ClearOverlayRequested;
     public event Action? PttToggleRequested;
     public event Action? HandsFreeToggleRequested;
     public event Action<bool?>? VisualFallbackToggled;
@@ -131,6 +132,9 @@ public partial class HudWindow : Window
                     break;
                 case "stop":
                     StopRequested?.Invoke();
+                    break;
+                case "clear_overlay":
+                    ClearOverlayRequested?.Invoke();
                     break;
                 case "ptt":
                     PttToggleRequested?.Invoke();

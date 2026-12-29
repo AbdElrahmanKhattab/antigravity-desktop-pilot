@@ -27,7 +27,7 @@ public static class AgyUsageClient
     public static async Task<AccountUsageSnapshot> FetchAsync(
         string? agyPath = null,
         CancellationToken ct = default,
-        int timeoutSeconds = 4)
+        int timeoutSeconds = 12)
     {
         agyPath ??= AcpSessionClient.ResolveDefaultAgyPath();
         if (!File.Exists(agyPath))
@@ -54,7 +54,7 @@ public static class AgyUsageClient
                 return new AccountUsageSnapshot(DateTime.UtcNow, Array.Empty<QuotaGroup>(), "Failed to start agy.exe usage.");
 
             using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            timeoutCts.CancelAfter(TimeSpan.FromSeconds(Math.Clamp(timeoutSeconds, 2, 10)));
+            timeoutCts.CancelAfter(TimeSpan.FromSeconds(Math.Clamp(timeoutSeconds, 2, 20)));
 
             var outTask = proc.StandardOutput.ReadToEndAsync(timeoutCts.Token);
             var errTask = proc.StandardError.ReadToEndAsync(timeoutCts.Token);

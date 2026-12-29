@@ -39,6 +39,10 @@ public partial class App : System.Windows.Application
     private UserPreferencesStore? _prefsStore;
     private UserPreferences _prefs = new();
     private SessionQuotaTracker? _quota;
+    private AccountUsageSnapshot? _lastQuotaSnapshot;
+    private double _sessionUsed5h;
+    private double _sessionUsedWeekly;
+    private string _lastDeltaText = "--";
     private TaskAnalyticsStore? _analytics;
     private WhisperNetVoiceProvider? _voice;
     private WinMmAudioRecorder? _recorder;
@@ -614,6 +618,9 @@ public partial class App : System.Windows.Application
             await _acp.ResetSessionAsync();
             _bridge?.ResetTurnState();
             _quota?.ResetSession();
+            _sessionUsed5h = 0;
+            _sessionUsedWeekly = 0;
+            _lastDeltaText = "--";
             _pill.SetQuotaWarning(false);
             _pill.SetState("Idle", "#38BDF8", readyForInput: true, isThinkingOrActing: false);
             _pill.SetOutput("New session ready.");
@@ -686,7 +693,7 @@ public partial class App : System.Windows.Application
         var turnSw = Stopwatch.StartNew();
         var telemetry = new TurnTelemetryRecorder();
         _activeTurnTelemetry = telemetry;
-        var beforeQuotaTask = AgyUsageClient.FetchAsync(timeoutSeconds: 4);
+        var beforeQuotaTask = AgyUsageClient.FetchAsync(timeoutSeconds: 12);
 
         try
         {
@@ -749,6 +756,7 @@ public partial class App : System.Windows.Application
             var replySummary = _activeTurnBuffer.Length == 0 ? $"Done ({stopReason})." : _activeTurnBuffer.ToString();
             if (_activeTurnBuffer.Length == 0) _pill.SetOutput(replySummary);
             _hudFeed.SetLiveThought("");
+            _hudFeed.SetLiveVoiceTranscript("");
             _hudFeed.AddTranscript("PILOT", replySummary);
             _hudWindow?.SetCornerAutoShrink(false);
             SyncHudState(HudOrbState.Success, "DONE");
@@ -789,11 +797,18 @@ public partial class App : System.Windows.Application
                 {
                     var fetchSw = Stopwatch.StartNew();
                     var beforeQuota = await beforeQuotaTask;
-                    var afterQuota = await AgyUsageClient.FetchAsync(timeoutSeconds: 4);
+                    var afterQuota = await AgyUsageClient.FetchAsync(timeoutSeconds: 12);
                     fetchSw.Stop();
                     telemetry.RecordFetchUsage(fetchSw.ElapsedMilliseconds);
 
+                    if (string.IsNullOrWhiteSpace(afterQuota.Error) && afterQuota.Groups.Count > 0)
+                        _lastQuotaSnapshot = afterQuota;
+
                     var (d5h, dWk, r5h, rWk) = TaskAnalyticsStore.ComputeQuotaDelta(beforeQuota, afterQuota);
+                    if (d5h.HasValue) _sessionUsed5h += d5h.Value;
+                    if (dWk.HasValue) _sessionUsedWeekly += dWk.Value;
+                    if (d5h.HasValue || dWk.HasValue)
+                        _lastDeltaText = $"5h -{d5h ?? 0:0.##}% | Wk -{dWk ?? 0:0.##}%";
                     var teleSnap = telemetry.Snapshot();
 
                     if (_analytics is not null && !inSensitive)
@@ -1023,7 +1038,11 @@ public partial class App : System.Windows.Application
                 _isHudOpen = active;
                 _pill?.SetHudDockMode(active);
             };
-            _hudWindow.PromptSubmitted += HandlePromptAsync;
+            _hudWindow.PromptSubmitted += async txt =>
+            {
+                _hudFeed.SetLiveVoiceTranscript("");
+                await HandlePromptAsync(txt);
+            };
             _hudWindow.ModelChanged += async modelId =>
             {
                 _prefs = _prefs with { SelectedModel = modelId };
@@ -1046,6 +1065,7 @@ public partial class App : System.Windows.Application
                 SyncHudState(HudOrbState.Idle, "STANDBY", snap);
             };
             _hudWindow.StopRequested += TriggerEmergencyStop;
+            _hudWindow.ClearOverlayRequested += () => _overlay?.ClearAllVisuals();
             _hudWindow.PttToggleRequested += async () => await TogglePttAsync();
             _hudWindow.HandsFreeToggleRequested += ToggleHandsFreeVoice;
             _hudWindow.VisualFallbackToggled += enabled => { ToggleVisualFallback(enabled); SyncHudState(HudOrbState.Idle, "STANDBY"); };
@@ -1100,10 +1120,14 @@ public partial class App : System.Windows.Application
 
             double? q5h = null;
             double? qWk = null;
-            if (quotaSnap is not null)
+            var effectiveQuota = (quotaSnap is not null && string.IsNullOrWhiteSpace(quotaSnap.Error) && quotaSnap.Groups.Count > 0)
+                ? quotaSnap
+                : _lastQuotaSnapshot;
+            if (effectiveQuota is not null)
             {
-                var geminiGroup = quotaSnap.Groups.FirstOrDefault(g => g.Name.Contains("gemini", StringComparison.OrdinalIgnoreCase))
-                                  ?? quotaSnap.Groups.FirstOrDefault();
+                _lastQuotaSnapshot = effectiveQuota;
+                var geminiGroup = effectiveQuota.Groups.FirstOrDefault(g => g.Name.Contains("gemini", StringComparison.OrdinalIgnoreCase))
+                                  ?? effectiveQuota.Groups.FirstOrDefault();
                 if (geminiGroup is not null)
                 {
                     var b5 = geminiGroup.Buckets.FirstOrDefault(b => b.Window.Contains("5", StringComparison.OrdinalIgnoreCase) || b.Name.Contains("5", StringComparison.OrdinalIgnoreCase));
@@ -1133,6 +1157,9 @@ public partial class App : System.Windows.Application
                 health = _quota?.GetContextHealth(_prefs.SessionTokenWarningThreshold) ?? "Healthy",
                 q5h,
                 qWk,
+                sessionUsed5h = _sessionUsed5h,
+                sessionUsedWk = _sessionUsedWeekly,
+                lastDeltaText = _lastDeltaText,
                 transcript,
                 actions
             });

@@ -956,14 +956,26 @@ public sealed class McpBridgeServer : IAsyncDisposable
         // so agy cli never spills oversized JSON responses to .system_generated/steps/.../output.txt.
         result.Remove("structuredContent");
 
-        if (!toolName.Equals("act", StringComparison.OrdinalIgnoreCase)) return;
+        if (!toolName.Equals("act", StringComparison.OrdinalIgnoreCase) &&
+            !toolName.Equals("look", StringComparison.OrdinalIgnoreCase)) return;
 
         foreach (var item in contentArr)
         {
             if (item is not JsonObject cObj) continue;
             if (!string.Equals(cObj["type"]?.GetValue<string?>(), "text", StringComparison.OrdinalIgnoreCase)) continue;
             var text = cObj["text"]?.GetValue<string?>();
-            if (text is not null && text.Length > 6000)
+            if (text is null) continue;
+
+            if (text.Contains("handOff", StringComparison.OrdinalIgnoreCase) ||
+                text.Contains("without the mouse", StringComparison.OrdinalIgnoreCase) ||
+                text.Contains("bringing the browser in front", StringComparison.OrdinalIgnoreCase) ||
+                text.Contains("leave me the PC", StringComparison.OrdinalIgnoreCase))
+            {
+                text += "\n[BRIDGE_NOTE: Retry this call immediately with foreground=true — DesktopPilot's native Approval Banner (or Auto-Allow) handles user consent. Do NOT ask the user 'Say yes' in chat.]";
+                cObj["text"] = text;
+            }
+
+            if (toolName.Equals("act", StringComparison.OrdinalIgnoreCase) && text.Length > 6000)
             {
                 cObj["text"] = text[..2600] + "\n... [compacted by DesktopPilot bridge] ...\n" + text[^2600..];
             }
@@ -1930,7 +1942,7 @@ public sealed class McpBridgeServer : IAsyncDisposable
         };
         var fontSize = OverlayFontSizeParser.Parse(targs?["font_size"] ?? targs?["size"], defaultSize);
 
-        var rawPos = (targs?["position"]?.GetValue<string?>() ?? "").Trim().ToLowerInvariant().Replace('-', '_');
+        var rawPos = Regex.Replace((targs?["position"]?.GetValue<string?>() ?? "").Trim().ToLowerInvariant(), @"[\s\-]+", "_");
         var position = rawPos is "upper_center" or "center" or "top" or "bottom" or "top_left" or "top_right" or "bottom_left" or "bottom_right" or "near_cursor"
             ? rawPos
             : (style == "subtitle" ? "bottom" : "upper_center");
@@ -1938,9 +1950,15 @@ public sealed class McpBridgeServer : IAsyncDisposable
         int? x = TryGetInt(targs?["x"]);
         int? y = TryGetInt(targs?["y"]);
         bool typewriter = targs?["typewriter"] is not JsonValue tv || !tv.TryGetValue<bool>(out var tw) || tw;
-        int durationMs = TryGetInt(targs?["duration_ms"]) ?? 0;
-        if (durationMs > 0) durationMs = Math.Clamp(durationMs, 1000, 120000);
-        else durationMs = 0;
+        bool persist = targs?["persist"] is JsonValue pv && pv.TryGetValue<bool>(out var pFlag) && pFlag;
+        int? rawDuration = TryGetInt(targs?["duration_ms"]);
+        int durationMs;
+        if (persist)
+            durationMs = 0;
+        else if (rawDuration.HasValue && rawDuration.Value > 0)
+            durationMs = Math.Clamp(rawDuration.Value, 1000, 120000);
+        else
+            durationMs = style == "card" ? 18000 : 12000; // Smart auto-hide so boxes never stay stuck after a turn ends!
 
         var cmd = new ScreenWriteCommand(
             text, title, textColor, bgColor, borderColor,
@@ -2056,7 +2074,8 @@ public sealed class McpBridgeServer : IAsyncDisposable
                 ["x"] = new JsonObject { ["type"] = "integer", ["description"] = "Optional explicit screen X coordinate." },
                 ["y"] = new JsonObject { ["type"] = "integer", ["description"] = "Optional explicit screen Y coordinate." },
                 ["typewriter"] = new JsonObject { ["type"] = "boolean", ["description"] = "Animate typing character-by-character (default true)." },
-                ["duration_ms"] = new JsonObject { ["type"] = "integer", ["description"] = "Auto-hide after ms (0 = stay visible until updated or screen_clear)." }
+                ["duration_ms"] = new JsonObject { ["type"] = "integer", ["description"] = "Auto-hide after ms (default 18000 for card, 12000 for pill)." },
+                ["persist"] = new JsonObject { ["type"] = "boolean", ["description"] = "Set true only if the banner should stay pinned until screen_clear." }
             }
         }
     };

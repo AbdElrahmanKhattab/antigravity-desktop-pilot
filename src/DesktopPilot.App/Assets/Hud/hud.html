@@ -206,6 +206,7 @@
           <option value="gemini-pro-orchestrator-neon">Orchestrator</option>
         </select>
         <button class="icon-btn" id="btnMemory" title="App Memory Viewer">🧠 Memory</button>
+        <button class="icon-btn" id="btnClearOverlay" title="Clear On-Screen Text &amp; Cursor">🧹 Clear</button>
         <button class="icon-btn" id="btnNew" title="Start Fresh Session">+ New</button>
       </div>
       <div class="clock">
@@ -267,10 +268,15 @@
           </div>
         </div>
         <div class="panel-body" style="gap:6px;">
-          <div class="metric-row"><span>GEMINI 5-HOUR</span><span class="metric-val" id="q5hVal">--%</span></div>
+          <div class="metric-row"><span>GEMINI 5-HOUR LEFT</span><span class="metric-val" id="q5hVal">--%</span></div>
           <div class="bar-track"><div class="bar-fill" id="q5hBar" style="width:0%"></div></div>
-          <div class="metric-row"><span>GEMINI WEEKLY</span><span class="metric-val" id="qWkVal">--%</span></div>
+          <div class="metric-row"><span>5H USED (SESSION)</span><span class="metric-val" id="q5hUsedVal" style="color:#F59E0B;">0.00%</span></div>
+          <div class="bar-track"><div class="bar-fill" id="q5hUsedBar" style="width:0%;background:linear-gradient(90deg,#F59E0B,#F43F5E);"></div></div>
+          <div class="metric-row"><span>GEMINI WEEKLY LEFT</span><span class="metric-val" id="qWkVal">--%</span></div>
           <div class="bar-track"><div class="bar-fill" id="qWkBar" style="width:0%"></div></div>
+          <div class="metric-row"><span>WEEKLY USED (SESSION)</span><span class="metric-val" id="qWkUsedVal" style="color:#F59E0B;">0.00%</span></div>
+          <div class="bar-track"><div class="bar-fill" id="qWkUsedBar" style="width:0%;background:linear-gradient(90deg,#F59E0B,#A855F7);"></div></div>
+          <div class="metric-row"><span>LAST TASK DELTA</span><span class="metric-val" id="qLastDeltaVal" style="color:#38BDF8;">--</span></div>
           <div class="metric-row"><span>MODEL</span><span class="metric-val" id="sysModel">--</span></div>
           <div class="metric-row"><span>TOKENS</span><span class="metric-val" id="sysTokens">0</span></div>
           <div class="metric-row"><span>VOICE</span><span class="metric-val" id="sysVoice">Whisper.net</span></div>
@@ -572,12 +578,23 @@
     if (typeof data.tokens === 'number') document.getElementById('sysTokens').textContent = data.tokens.toLocaleString();
     if (data.health) document.getElementById('healthBadge').textContent = data.health.toUpperCase();
     if (typeof data.q5h === 'number') {
-      document.getElementById('q5hVal').textContent = `${data.q5h.toFixed(0)}%`;
+      document.getElementById('q5hVal').textContent = `${data.q5h.toFixed(1)}%`;
       document.getElementById('q5hBar').style.width = `${Math.max(0, Math.min(100, data.q5h))}%`;
     }
     if (typeof data.qWk === 'number') {
-      document.getElementById('qWkVal').textContent = `${data.qWk.toFixed(0)}%`;
+      document.getElementById('qWkVal').textContent = `${data.qWk.toFixed(1)}%`;
       document.getElementById('qWkBar').style.width = `${Math.max(0, Math.min(100, data.qWk))}%`;
+    }
+    if (typeof data.sessionUsed5h === 'number') {
+      document.getElementById('q5hUsedVal').textContent = `${data.sessionUsed5h.toFixed(2)}%`;
+      document.getElementById('q5hUsedBar').style.width = `${Math.max(0, Math.min(100, data.sessionUsed5h))}%`;
+    }
+    if (typeof data.sessionUsedWk === 'number') {
+      document.getElementById('qWkUsedVal').textContent = `${data.sessionUsedWk.toFixed(2)}%`;
+      document.getElementById('qWkUsedBar').style.width = `${Math.max(0, Math.min(100, data.sessionUsedWk))}%`;
+    }
+    if (typeof data.lastDeltaText === 'string' && data.lastDeltaText.length > 0) {
+      document.getElementById('qLastDeltaVal').textContent = data.lastDeltaText;
     }
     if (data.approval) {
       const b = document.getElementById('approvalBanner');
@@ -660,6 +677,7 @@
   document.getElementById('modelSelect').onchange = (e) => post('set_model', { model: e.target.value });
   document.getElementById('btnNew').onclick = () => post('new_session');
   document.getElementById('btnMemory').onclick = () => post('open_memory');
+  document.getElementById('btnClearOverlay').onclick = () => post('clear_overlay');
   document.getElementById('btnRefreshQuota').onclick = () => post('refresh_quota');
   document.getElementById('btnStop').onclick = () => post('stop');
   document.getElementById('btnMic').onclick = () => post('ptt');

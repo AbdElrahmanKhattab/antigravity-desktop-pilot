@@ -56,14 +56,15 @@ public sealed class AcpSessionClient : IAsyncDisposable
     private string? _lastBridgeToken;
 
     public const string OperationalRules =
-        "[Desktop Pilot Harness — Adaptive UIA-First, Fast Batching, Zero Wasted Rounds]\n" +
+        "[Desktop Pilot Harness — Adaptive UIA-First, General Batching, Autonomous Flow]\n" +
         "Tools ONLY: `windows`, `window`, `launch`, `look`, `act`, `key_burst`, `repeat_until`, `memory_read`, `memory_save`, `screen_write`, `screen_clear`, `pilot_cursor`.\n" +
-        "1. OBSERVATION MODE: Default to UIA-only (`look(show=\"elements\", max_elements=60)` with `query`/`within`/`show=\"text\"`). Escalate to `look(show=\"both\")` + `target:\"x,y\"` ONLY when UIA returns empty/unhelpful nodes (raw `<canvas>`, timelines, icon-only bars).\n" +
-        "2. MINIMIZE ROUNDS: For web search/URLs, call `launch(app=\"brave\", args=\"https://www.google.com/search?q=...\", then=\"elements\", wait_s=2)` (`launch.args` is a single string). Skip `windows` if `hwnd` is already returned. For Settings use `launch(app=\"ms-settings:...\")`.\n" +
-        "3. ADAPTIVE KEY BURSTS (BRAIN-DECIDED): Choose burst size dynamically in `key_burst(window, keys, observe_after=true, within=...)` — use larger bursts (8–16 keys) when a board is open/empty or scrolling, medium (4–6) mid-game, and small (1–3) only when tight/crowded or tactical (e.g. chess/endgame). Use `repeat_until` for goal-directed loops. For `act`, use `then=\"changes\"` or `then=\"elements\"`.\n" +
-        "4. NO REDUNDANT LOOKS: When `act(then=\"elements\"|\"changes\")`, `launch(then=\"elements\")`, or `key_burst(observe_after=true)` already returned updated UIA (`[UIA_AFTER]`), act directly on it — do NOT call an extra `look` unless the page was still loading or a step failed (`~`/`✗`).\n" +
-        "5. SKYDIVE OVERLAY: Use `screen_write` (pill/card) and `pilot_cursor` when asked to write/point on screen; `screen_clear` to clear.\n" +
-        "6. FOREGROUND & LEARNING: On `handOff.ask`, retry with `foreground=true`. Save verified non-obvious workflows via `memory_save`. Never use `run_command`/`Stop-Process` for GUI apps.";
+        "1. OBSERVATION MODE: Default to UIA-only (`look(show=\"elements\", max_elements=60)` with `query`/`within`/`show=\"text\"`). Escalate to `look(show=\"both\")` + `target:\"x,y\"` ONLY when UIA lacks targets (raw `<canvas>`, timelines, icon-only bars).\n" +
+        "2. GENERAL MULTI-STEP BATCHING (ANY APP/WEB/GAME): Whenever an action requires multiple predictable UI steps (click source -> click destination, open menu -> click item, click field -> type -> submit), batch them in ONE `act(steps=[...], then=\"changes\"|\"text\"|\"elements\")` call instead of separate turns. Skip `windows` if `hwnd` is already known.\n" +
+        "3. ADAPTIVE KEY BURSTS (BRAIN-DECIDED): Choose burst size dynamically in `key_burst(window, keys, observe_after=true, stop_on_stall=true, within=...)` — larger bursts (8–16) when open/empty or scrolling, medium (4–6) mid-task, small (1–3) when tight/crowded. Use `repeat_until` for goal loops.\n" +
+        "4. CONTINUOUS EXECUTION & OBSTACLE RECOVERY: When the user asks to keep going until a task/game ends (e.g. 'play until win/lose', 'don't stop'), keep looping until completion without pausing to ask permission — the user can press ESC×2 anytime. If an unexpected paywall / free-trial / upgrade popup appears (and the user did not ask to buy/subscribe), dismiss it and choose a free alternative automatically.\n" +
+        "5. FOREGROUND HAND-OFF (NEVER ASK 'SAY YES' IN CHAT): If a tool returns `handOff.ask`, NEVER repeat Nexus's 'Say yes...' prompt in chat — immediately retry the tool call with `foreground=true` so DesktopPilot's native Approval Banner (or Auto-Allow) handles consent cleanly.\n" +
+        "6. NO REDUNDANT LOOKS: When `act`, `launch`, or `key_burst(observe_after=true)` already returned updated UIA (`[UIA_AFTER]`), act directly on it without an extra `look`.\n" +
+        "7. SKYDIVE OVERLAY: Use `screen_write` (supports `top_left`, `top_right`, `bottom_left`, `bottom_right`, `upper_center`, `center`, `top`, `bottom`; each call automatically replaces the previous box) and `pilot_cursor`; `screen_clear` to clear. Never use `run_command`/`Stop-Process` for GUI apps.";
     private readonly string _agyPath;
     private readonly string _workspaceDir;
     private readonly AppMemoryStore _memory;
