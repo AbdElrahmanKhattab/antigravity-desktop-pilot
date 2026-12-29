@@ -204,18 +204,34 @@ public sealed class AppMemoryStore
         return sb.ToString().Trim();
     }
 
+    private static readonly HashSet<string> ProvenanceTags = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "VERIFIED-PC", "RESEARCHED", "INFERRED", "STALE"
+    };
+
+    private static readonly HashSet<string> PlaceholderVersions = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "", "unknown", "win11", "desktop", "1.x"
+    };
+
     public int MarkStaleIfVersionChanged(string appName, string currentVersion)
     {
         var path = GetAppFilePath(appName);
-        if (!File.Exists(path)) return 0;
+        if (!File.Exists(path) || string.IsNullOrWhiteSpace(currentVersion)) return 0;
+
+        var normCurrent = NormalizeVersionForCompare(currentVersion);
+        if (PlaceholderVersions.Contains(normCurrent)) return 0;
 
         var sections = ParseSections(File.ReadAllText(path));
         int changed = 0;
         for (int i = 0; i < sections.Count; i++)
         {
             var s = sections[i];
-            if (s.Provenance == MemoryProvenance.VerifiedPc &&
-                !string.Equals(s.AppVersion, currentVersion, StringComparison.OrdinalIgnoreCase))
+            if (s.Provenance != MemoryProvenance.VerifiedPc) continue;
+            var stored = (s.AppVersion ?? "").Trim();
+            if (PlaceholderVersions.Contains(stored)) continue;
+
+            if (!string.Equals(NormalizeVersionForCompare(stored), normCurrent, StringComparison.OrdinalIgnoreCase))
             {
                 sections[i] = s with { Provenance = MemoryProvenance.Stale };
                 changed++;
@@ -223,6 +239,14 @@ public sealed class AppMemoryStore
         }
         if (changed > 0) WriteSections(path, appName, sections);
         return changed;
+    }
+
+    private static string NormalizeVersionForCompare(string version)
+    {
+        var trimmed = (version ?? "").Trim();
+        if (trimmed.Length > 1 && (trimmed[0] == 'v' || trimmed[0] == 'V') && char.IsDigit(trimmed[1]))
+            return trimmed[1..];
+        return trimmed;
     }
 
     public static List<AppMemorySection> ParseSections(string markdown)
@@ -260,17 +284,34 @@ public sealed class AppMemoryStore
             }
             else if (wf is not null && line.StartsWith("Provenance:", StringComparison.OrdinalIgnoreCase))
             {
-                if (line.Contains("STALE", StringComparison.OrdinalIgnoreCase)) prov = MemoryProvenance.Stale;
-                else if (line.Contains("VERIFIED-PC", StringComparison.OrdinalIgnoreCase)) prov = MemoryProvenance.VerifiedPc;
-                else if (line.Contains("RESEARCHED", StringComparison.OrdinalIgnoreCase)) prov = MemoryProvenance.Researched;
-                else prov = MemoryProvenance.Inferred;
+                var meta = line["Provenance:".Length..].Trim();
+                if (meta.StartsWith('[')) meta = meta[1..];
+                if (meta.EndsWith(']')) meta = meta[..^1];
 
-                var parts = line.Split('|', StringSplitOptions.TrimEntries);
-                foreach (var p in parts)
+                var parts = meta.Split('|', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
+                if (parts.Length > 0)
                 {
-                    if (p.StartsWith("v", StringComparison.OrdinalIgnoreCase)) ver = p;
-                    else if (Regex.IsMatch(p, @"^\d{4}-\d{2}-\d{2}$")) date = p;
-                    else if (p.StartsWith("http", StringComparison.OrdinalIgnoreCase)) src = p;
+                    prov = parts[0].ToUpperInvariant() switch
+                    {
+                        "STALE" => MemoryProvenance.Stale,
+                        "VERIFIED-PC" => MemoryProvenance.VerifiedPc,
+                        "RESEARCHED" => MemoryProvenance.Researched,
+                        _ => MemoryProvenance.Inferred
+                    };
+                }
+
+                for (int idx = 1; idx < parts.Length; idx++)
+                {
+                    var p = parts[idx];
+                    if (ProvenanceTags.Contains(p)) continue;
+
+                    if (Regex.IsMatch(p, @"^\d{4}-\d{2}-\d{2}$"))
+                        date = p;
+                    else if (p.StartsWith("http://", StringComparison.OrdinalIgnoreCase) ||
+                             p.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
+                        src = p;
+                    else if (!string.IsNullOrWhiteSpace(p))
+                        ver = p;
                 }
             }
             else if (wf is not null)
