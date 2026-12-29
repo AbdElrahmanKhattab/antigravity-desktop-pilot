@@ -73,6 +73,7 @@ public sealed class McpBridgeServer : IAsyncDisposable
     public volatile bool IsStopped;
     public volatile bool SessionAutoAllow;
     public bool BringLaunchedAppsToFront { get; set; }
+    public int ConsecutiveClickDelayMs { get; set; } = 120;
 
     public event Action<OverlayIntent>? OverlayIntentRaised;
     public event Action<ScreenWriteCommand>? ScreenWriteRequested;
@@ -608,11 +609,15 @@ public sealed class McpBridgeServer : IAsyncDisposable
                 return ErrorResp(idNode, -32012, occlusionError);
             }
 
-            EmitOverlayForTool(tname, targs);
+            var isAct = tname.Equals("act", StringComparison.OrdinalIgnoreCase) && targs is not null;
+            if (!isAct)
+                EmitOverlayForTool(tname, targs);
 
             var toolSw = Stopwatch.StartNew();
             _audit.Log("mcp_tool_call", new JsonObject { ["tool"] = tname, ["args"] = targs?.DeepClone() });
-            var resp = await _backend.ForwardRequestAsync("tools/call", @params, idNode, ct);
+            var resp = isAct
+                ? await ForwardActWithClickPacingAsync(@params, targs!, idNode, ct)
+                : await _backend.ForwardRequestAsync("tools/call", @params, idNode, ct);
             toolSw.Stop();
             try { ToolExecutionMeasured?.Invoke(tname, toolSw.ElapsedMilliseconds); } catch { }
 
@@ -966,10 +971,7 @@ public sealed class McpBridgeServer : IAsyncDisposable
             var text = cObj["text"]?.GetValue<string?>();
             if (text is null) continue;
 
-            if (text.Contains("handOff", StringComparison.OrdinalIgnoreCase) ||
-                text.Contains("without the mouse", StringComparison.OrdinalIgnoreCase) ||
-                text.Contains("bringing the browser in front", StringComparison.OrdinalIgnoreCase) ||
-                text.Contains("leave me the PC", StringComparison.OrdinalIgnoreCase))
+            if (ContainsHandOffText(text))
             {
                 text += "\n[BRIDGE_NOTE: Retry this call immediately with foreground=true — DesktopPilot's native Approval Banner (or Auto-Allow) handles user consent. Do NOT ask the user 'Say yes' in chat.]";
                 cObj["text"] = text;
@@ -1152,6 +1154,122 @@ public sealed class McpBridgeServer : IAsyncDisposable
                string.Equals(show, "both", StringComparison.OrdinalIgnoreCase) ||
                string.Equals(then, "image", StringComparison.OrdinalIgnoreCase) ||
                string.Equals(then, "both", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static bool ContainsHandOffText(string text) =>
+        text.Contains("handOff", StringComparison.OrdinalIgnoreCase) ||
+        text.Contains("without the mouse", StringComparison.OrdinalIgnoreCase) ||
+        text.Contains("bringing the browser in front", StringComparison.OrdinalIgnoreCase) ||
+        text.Contains("leave me the PC", StringComparison.OrdinalIgnoreCase);
+
+    internal static List<JsonArray> SplitStepsForConsecutiveClickPacing(JsonArray steps)
+    {
+        var chunks = new List<JsonArray>();
+        if (steps.Count == 0) return chunks;
+
+        var current = new JsonArray();
+        string? prevKind = null;
+        foreach (var item in steps)
+        {
+            var curKind = (item as JsonObject)?["kind"]?.GetValue<string?>()?.ToLowerInvariant();
+            if (current.Count > 0 && prevKind == "click" && curKind == "click")
+            {
+                chunks.Add(current);
+                current = new JsonArray();
+            }
+            current.Add(item?.DeepClone());
+            prevKind = curKind;
+        }
+        if (current.Count > 0)
+            chunks.Add(current);
+
+        return chunks;
+    }
+
+    private static bool ShouldAbortPacedAct(JsonObject resp)
+    {
+        if (resp["error"] is not null) return true;
+        if (resp["result"] is not JsonObject result) return false;
+        if (result["isError"] is JsonValue ev && ev.TryGetValue<bool>(out var isErr) && isErr) return true;
+
+        if (result["structuredContent"] is JsonObject sc)
+        {
+            if (sc["ok"] is JsonValue okv && okv.TryGetValue<bool>(out var ok) && !ok) return true;
+            if (sc["handOff"] is not null) return true;
+        }
+
+        if (result["content"] is JsonArray contentArr)
+        {
+            foreach (var item in contentArr)
+            {
+                var txt = (item as JsonObject)?["text"]?.GetValue<string?>();
+                if (!string.IsNullOrEmpty(txt) && ContainsHandOffText(txt))
+                    return true;
+            }
+        }
+
+        return false;
+    }
+
+    private async Task<JsonObject> ForwardActWithClickPacingAsync(JsonNode? @params, JsonObject targs, JsonNode idNode, CancellationToken ct)
+    {
+        if (targs["steps"] is not JsonArray actSteps || actSteps.Count < 2)
+        {
+            EmitOverlayForTool("act", targs);
+            return await _backend.ForwardRequestAsync("tools/call", @params, idNode, ct);
+        }
+
+        var chunks = SplitStepsForConsecutiveClickPacing(actSteps);
+        if (chunks.Count <= 1)
+        {
+            EmitOverlayForTool("act", targs);
+            return await _backend.ForwardRequestAsync("tools/call", @params, idNode, ct);
+        }
+
+        string? latestObservation = null;
+        JsonObject? lastResp = null;
+
+        for (int i = 0; i < chunks.Count; i++)
+        {
+            if (IsStopped)
+                return ErrorResp(idNode, -32000, "Emergency Stop is active. Reset stop state before continuing.");
+
+            bool isFinal = i == chunks.Count - 1;
+            var chunkArgs = (JsonObject)targs.DeepClone();
+            chunkArgs["steps"] = chunks[i];
+            if (!string.IsNullOrWhiteSpace(latestObservation) && chunkArgs.ContainsKey("observation"))
+                chunkArgs["observation"] = latestObservation;
+
+            if (!isFinal)
+            {
+                chunkArgs["then"] = "none";
+                chunkArgs["settle_ms"] = 0;
+            }
+
+            EmitOverlayForTool("act", chunkArgs);
+
+            var chunkParams = new JsonObject
+            {
+                ["name"] = "act",
+                ["arguments"] = chunkArgs
+            };
+            lastResp = await _backend.ForwardRequestAsync("tools/call", chunkParams, idNode, ct);
+
+            if (!isFinal)
+            {
+                if (ShouldAbortPacedAct(lastResp))
+                    return lastResp;
+
+                var nextObs = lastResp["result"]?["structuredContent"]?["observation"]?.GetValue<string?>();
+                if (!string.IsNullOrWhiteSpace(nextObs))
+                    latestObservation = nextObs;
+
+                if (ConsecutiveClickDelayMs > 0)
+                    await Task.Delay(ConsecutiveClickDelayMs, ct);
+            }
+        }
+
+        return lastResp!;
     }
 
     private static void NormalizeActArguments(JsonObject targs)
