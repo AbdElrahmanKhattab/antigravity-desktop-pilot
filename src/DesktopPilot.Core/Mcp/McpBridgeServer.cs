@@ -89,6 +89,7 @@ public sealed class McpBridgeServer : IAsyncDisposable
     public Action<long>? LaunchedWindowActivated { get; set; }
     public Func<long, (int X, int Y, int W, int H)?>? WindowRectResolver { get; set; }
     public Func<byte[], ScopeRect, ScopeRect, byte[]?>? SensitiveImageCropper { get; set; }
+    public Func<byte[], string, (byte[] Bytes, string MimeType, int Width, int Height)?>? VisionImageAnnotator { get; set; }
     public Func<int, int, (string Name, string ControlType)?>? ElementFromPointResolver { get; set; }
     public Func<long, byte[]?>? FrameThumbnailCapturer { get; set; }
 
@@ -641,6 +642,7 @@ public sealed class McpBridgeServer : IAsyncDisposable
                     CacheElementBounds(resp);
                     CheckAppVersionStaleness(resp);
                     CompactToolResponse(tname, resp);
+                    AnnotateVisionImages(resp);
                 }
             }
             else if (tname.Equals("act", StringComparison.OrdinalIgnoreCase))
@@ -653,6 +655,7 @@ public sealed class McpBridgeServer : IAsyncDisposable
                 {
                     InvalidateElementCache();
                     CompactToolResponse(tname, resp);
+                    AnnotateVisionImages(resp);
                 }
             }
             else if (tname.Equals("launch", StringComparison.OrdinalIgnoreCase))
@@ -950,6 +953,59 @@ public sealed class McpBridgeServer : IAsyncDisposable
         result.Remove("structuredContent");
         result["content"] = filteredContent;
         return true;
+    }
+
+    private void AnnotateVisionImages(JsonObject resp)
+    {
+        if (VisionImageAnnotator is null) return;
+        if (resp["result"]?["content"] is not JsonArray contentArr || contentArr.Count == 0) return;
+
+        int annotatedW = 0;
+        int annotatedH = 0;
+        bool annotatedAny = false;
+
+        foreach (var item in contentArr)
+        {
+            if (item is not JsonObject cObj) continue;
+            if (!string.Equals(cObj["type"]?.GetValue<string?>(), "image", StringComparison.OrdinalIgnoreCase)) continue;
+            var b64 = cObj["data"]?.GetValue<string?>();
+            if (string.IsNullOrWhiteSpace(b64)) continue;
+
+            var mime = cObj["mimeType"]?.GetValue<string?>() ?? "image/png";
+            try
+            {
+                var raw = Convert.FromBase64String(b64);
+                var stamped = VisionImageAnnotator(raw, mime);
+                if (stamped is { Bytes.Length: > 0 } res)
+                {
+                    cObj["data"] = Convert.ToBase64String(res.Bytes);
+                    cObj["mimeType"] = res.MimeType;
+                    annotatedW = res.Width;
+                    annotatedH = res.Height;
+                    annotatedAny = true;
+                }
+            }
+            catch (Exception ex)
+            {
+                DiagnosticErrorLogger.Shared.Log("McpBridgeServer.AnnotateVisionImages", ex);
+            }
+        }
+
+        if (!annotatedAny || annotatedW <= 0 || annotatedH <= 0) return;
+
+        var note = $"\n[VISION_GRID: {annotatedW}x{annotatedH} px (origin 0,0, grid=100px, labeled intersections every 200px). Read exact x,y directly from the stamped grid lines/labels and aim for element/square centers — NEVER eyeball coordinates.]";
+        var firstText = contentArr.OfType<JsonObject>()
+            .FirstOrDefault(c => string.Equals(c["type"]?.GetValue<string?>(), "text", StringComparison.OrdinalIgnoreCase));
+        if (firstText is not null)
+        {
+            var cur = firstText["text"]?.GetValue<string?>() ?? "";
+            if (!cur.Contains("[VISION_GRID:", StringComparison.Ordinal))
+                firstText["text"] = cur + note;
+        }
+        else
+        {
+            contentArr.Add(new JsonObject { ["type"] = "text", ["text"] = note.TrimStart() });
+        }
     }
 
     private static void CompactToolResponse(string toolName, JsonObject resp)
@@ -1731,7 +1787,26 @@ public sealed class McpBridgeServer : IAsyncDisposable
             var parts = target.Split(',');
             if (parts.Length == 2 && int.TryParse(parts[0].Trim(), out int tx) && int.TryParse(parts[1].Trim(), out int ty))
             {
-                rect = (Math.Max(0, tx - 24), Math.Max(0, ty - 24), 48, 48);
+                int ox = 0, oy = 0;
+                if (TryGetWindowHwnd(args) is long thwnd)
+                {
+                    lock (_stateLock)
+                    {
+                        if (_lastElementBounds.TryGetValue($"hwnd:{thwnd}", out var wframe))
+                        {
+                            ox = Math.Max(0, wframe.X);
+                            oy = Math.Max(0, wframe.Y);
+                        }
+                    }
+                    if (ox == 0 && oy == 0 && WindowRectResolver?.Invoke(thwnd) is { W: > 0, H: > 0 } wrect)
+                    {
+                        ox = Math.Max(0, wrect.X);
+                        oy = Math.Max(0, wrect.Y);
+                    }
+                }
+                int sx = ox + tx;
+                int sy = oy + ty;
+                rect = (Math.Max(0, sx - 24), Math.Max(0, sy - 24), 48, 48);
                 return true;
             }
         }

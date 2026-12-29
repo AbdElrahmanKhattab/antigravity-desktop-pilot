@@ -42,14 +42,14 @@ public static class SensitiveImageHelper
     [StructLayout(LayoutKind.Sequential)]
     private struct POINT { public int X; public int Y; }
 
-    public static byte[]? CropToScopeInRam(byte[] pngBytes, ScopeRect windowRect, ScopeRect scopeRect)
+    public static byte[]? CropToScopeInRam(byte[] imageBytes, ScopeRect windowRect, ScopeRect scopeRect)
     {
-        if (pngBytes.Length == 0 || !windowRect.IsValid || !scopeRect.IsValid) return null;
+        if (imageBytes.Length == 0 || !windowRect.IsValid || !scopeRect.IsValid) return null;
 
         try
         {
-            using var inMs = new MemoryStream(pngBytes, writable: false);
-            using var src = new Bitmap(inMs);
+            using var src = VisionGridStamper.DecodeImageToBitmap(imageBytes);
+            if (src is null) return null;
 
             int relX = scopeRect.X - windowRect.X;
             int relY = scopeRect.Y - windowRect.Y;

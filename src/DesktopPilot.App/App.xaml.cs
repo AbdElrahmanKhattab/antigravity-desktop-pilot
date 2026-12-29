@@ -246,6 +246,7 @@ public partial class App : System.Windows.Application
             _bridge.LaunchedWindowActivated = WindowFocusHelper.BringToFront;
             _bridge.WindowRectResolver = WindowFocusHelper.TryGetWindowRect;
             _bridge.SensitiveImageCropper = SensitiveImageHelper.CropToScopeInRam;
+            _bridge.VisionImageAnnotator = VisionGridStamper.StampCoordinateGrid;
             _bridge.ElementFromPointResolver = NativeUiaHelper.TryGetElementAtPoint;
             _bridge.FrameThumbnailCapturer = FrameThumbnailHelper.Capture16x16Grayscale;
             _bridge.SensitiveSessionPaused += reason => Dispatcher.BeginInvoke(async () =>
