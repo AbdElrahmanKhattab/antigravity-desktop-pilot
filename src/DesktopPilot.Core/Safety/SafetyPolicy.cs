@@ -1,7 +1,7 @@
 using System.Security.Cryptography;
-using System.Text.Encodings.Web;
-using System.Text.Json;
+using System.Text;
 using System.Text.Json.Nodes;
+using System.Text.RegularExpressions;
 using DesktopPilot.Core.Privacy;
 
 namespace DesktopPilot.Core.Safety;
@@ -69,12 +69,46 @@ public sealed class SafetyPolicy
         "stripe", "checkout", "payment", ".env", "secrets", "password manager"
     ];
 
-    private static readonly string[] IrreversibleKeywords =
+    private static readonly TimeSpan KeywordRegexTimeout = TimeSpan.FromMilliseconds(100);
+
+    private static readonly string[] EnglishIrreversibleKeywords =
     [
         "send", "delete", "remove", "pay", "purchase", "buy", "submit order",
-        "publish", "install", "uninstall", "format", "transfer", "confirm order", "checkout",
-        "ارسل", "أرسل", "حذف", "امسح", "دفع", "ادفع", "شراء", "اشتر",
-        "نشر", "انشر", "تثبيت", "تحويل", "تأكيد الطلب", "إزالة"
+        "publish", "install", "uninstall", "format", "transfer", "confirm order", "checkout"
+    ];
+
+    private static readonly string[] ArabicIrreversibleStems =
+    [
+        "ارسل", "ارسال", "حذف", "احذف", "امسح", "مسح", "دفع", "ادفع",
+        "شراء", "اشتر", "اشتري", "نشر", "انشر", "تثبيت", "ثبت",
+        "تحويل", "تاكيد", "ازالة", "ازاله", "ازالت", "ازل"
+    ];
+
+    private static readonly (string Keyword, Regex Pattern)[] IrreversibleMatchers = BuildIrreversibleMatchers();
+
+    private static readonly HashSet<string> TextEntryKinds = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "typetext", "type", "setvalue"
+    };
+
+    private static readonly HashSet<string> SubmitClickKinds = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "click", "double_click", "doubleclick", "dblclick", "invoke"
+    };
+
+    private static readonly HashSet<string> SubmitKeys = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "enter", "return", "ctrl+enter", "alt+s"
+    };
+
+    private static readonly string[] ActionBearingStepFields =
+    [
+        "target", "selector", "option", "path", "name", "label", "key"
+    ];
+
+    private static readonly string[] ProseStepFields =
+    [
+        "text", "value"
     ];
 
     public static readonly HashSet<string> SensitiveBlockedKeyChords = new(StringComparer.OrdinalIgnoreCase)
@@ -237,6 +271,7 @@ public sealed class SafetyPolicy
                 return new ToolValidationResult(false, "act requires a non-empty 'steps' array.");
 
             bool topLevelHasScreenshotId = !string.IsNullOrWhiteSpace(args["screenshotId"]?.GetValue<string?>());
+            bool batchHasSubmitIntent = BatchHasSubmitIntent(steps);
 
             foreach (var item in steps)
             {
@@ -255,17 +290,10 @@ public sealed class SafetyPolicy
                     }
                 }
 
-                var stepText = step.ToJsonString(new JsonSerializerOptions
+                bool includeProse = !IsTextEntryStep(step) || batchHasSubmitIntent;
+                if (TryMatchIrreversibleKeyword(step, includeProse, out var matchedKw))
                 {
-                    Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping
-                }).ToLowerInvariant();
-                foreach (var kw in IrreversibleKeywords)
-                {
-                    if (stepText.Contains(kw, StringComparison.Ordinal))
-                    {
-                        confirmReasons.Add($"Irreversible/external keyword detected in step: '{kw}'");
-                        break;
-                    }
+                    confirmReasons.Add($"Irreversible/external keyword detected in step: '{matchedKw}'");
                 }
             }
         }
@@ -426,4 +454,154 @@ public sealed class SafetyPolicy
     private static bool IsImageMode(string? mode) =>
         string.Equals(mode, "image", StringComparison.OrdinalIgnoreCase) ||
         string.Equals(mode, "both", StringComparison.OrdinalIgnoreCase);
+
+    private static (string Keyword, Regex Pattern)[] BuildIrreversibleMatchers()
+    {
+        var list = new List<(string, Regex)>(EnglishIrreversibleKeywords.Length + ArabicIrreversibleStems.Length);
+        foreach (var kw in EnglishIrreversibleKeywords)
+        {
+            var rx = new Regex(
+                $@"(?<![\p{{L}}\p{{N}}_]){Regex.Escape(kw)}(?![\p{{L}}\p{{N}}_])",
+                RegexOptions.Compiled | RegexOptions.IgnoreCase,
+                KeywordRegexTimeout);
+            list.Add((kw, rx));
+        }
+
+        foreach (var stem in ArabicIrreversibleStems)
+        {
+            var rx = new Regex(
+                $@"(?<![\p{{L}}\p{{N}}_])(?:وال|بال|لل|فال|كال|ال|و|ف|ب|ك|ل)?{Regex.Escape(stem)}(?:ها|هم|هن|كم|كن|نا|ه|ك|ي)?(?![\p{{L}}\p{{N}}_])",
+                RegexOptions.Compiled,
+                KeywordRegexTimeout);
+            list.Add((stem, rx));
+        }
+
+        return list.ToArray();
+    }
+
+    private static bool BatchHasSubmitIntent(JsonArray steps)
+    {
+        bool sawTextEntry = false;
+        foreach (var item in steps)
+        {
+            if (item is not JsonObject step) continue;
+
+            if (step["submit"] is JsonValue sv && sv.TryGetValue<bool>(out var sub) && sub)
+                return true;
+
+            var kind = GetStepKind(step);
+            if (TextEntryKinds.Contains(kind))
+            {
+                sawTextEntry = true;
+                continue;
+            }
+
+            if (!sawTextEntry) continue;
+
+            if (SubmitClickKinds.Contains(kind))
+                return true;
+
+            if (kind.Equals("key", StringComparison.OrdinalIgnoreCase) ||
+                kind.Equals("press", StringComparison.OrdinalIgnoreCase))
+            {
+                var key = (step["key"]?.GetValue<string?>() ?? "").Trim();
+                if (SubmitKeys.Contains(key))
+                    return true;
+            }
+        }
+        return false;
+    }
+
+    private static bool IsTextEntryStep(JsonObject step) => TextEntryKinds.Contains(GetStepKind(step));
+
+    private static string GetStepKind(JsonObject step) =>
+        (step["kind"]?.GetValue<string?>() ?? step["action"]?.GetValue<string?>() ?? "").Trim();
+
+    private static bool TryMatchIrreversibleKeyword(JsonObject step, bool includeProse, out string matchedKeyword)
+    {
+        var sb = new StringBuilder();
+        foreach (var field in ActionBearingStepFields)
+        {
+            if (step.TryGetPropertyValue(field, out var node))
+                AppendLeafStrings(node, sb);
+        }
+
+        if (includeProse)
+        {
+            foreach (var field in ProseStepFields)
+            {
+                if (step.TryGetPropertyValue(field, out var node))
+                    AppendLeafStrings(node, sb);
+            }
+        }
+
+        var normalized = NormalizeForIrreversibleCheck(sb.ToString());
+        if (string.IsNullOrWhiteSpace(normalized))
+        {
+            matchedKeyword = "";
+            return false;
+        }
+
+        foreach (var (kw, rx) in IrreversibleMatchers)
+        {
+            try
+            {
+                if (rx.IsMatch(normalized))
+                {
+                    matchedKeyword = kw;
+                    return true;
+                }
+            }
+            catch (RegexMatchTimeoutException)
+            {
+                // Fail-safe: continue checking remaining patterns.
+            }
+        }
+
+        matchedKeyword = "";
+        return false;
+    }
+
+    private static void AppendLeafStrings(JsonNode? node, StringBuilder sb)
+    {
+        if (node is null) return;
+        if (node is JsonValue val && val.TryGetValue<string>(out var s))
+        {
+            if (!string.IsNullOrWhiteSpace(s))
+            {
+                if (sb.Length > 0) sb.Append(' ');
+                sb.Append(s);
+            }
+            return;
+        }
+        if (node is JsonObject obj)
+        {
+            foreach (var kvp in obj)
+                AppendLeafStrings(kvp.Value, sb);
+            return;
+        }
+        if (node is JsonArray arr)
+        {
+            foreach (var item in arr)
+                AppendLeafStrings(item, sb);
+        }
+    }
+
+    private static string NormalizeForIrreversibleCheck(string input)
+    {
+        if (string.IsNullOrWhiteSpace(input)) return "";
+        var sb = new StringBuilder(input.Length);
+        foreach (char c in input)
+        {
+            // Strip Arabic diacritics (harakat) and tatweel
+            if ((c >= '\u064B' && c <= '\u065F') || c == '\u0670' || c == '\u0640')
+                continue;
+            // Normalize Arabic alef forms so أرسل / إرسال / تأكيد / إزالة match consistently
+            if (c is 'أ' or 'إ' or 'آ')
+                sb.Append('ا');
+            else
+                sb.Append(char.ToLowerInvariant(c));
+        }
+        return sb.ToString();
+    }
 }

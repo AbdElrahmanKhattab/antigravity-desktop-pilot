@@ -283,6 +283,63 @@ public sealed class McpBridgeServerTests : IAsyncLifetime
         Assert.Equal(-32602, memSecret!["error"]!["code"]!.GetValue<int>());
     }
 
+    [Fact]
+    public async Task Bridge_Requires_Confirmation_After_NormalizeActArguments_Strips_Submit()
+    {
+        int confirmCalls = 0;
+        _server.ConfirmIrreversibleAsync = (_, _) =>
+        {
+            confirmCalls++;
+            return Task.FromResult(false); // deny
+        };
+
+        // 1. typeText with submit: true — NormalizeActArguments strips submit and appends key: enter BEFORE ValidateToolCall
+        var submitResp = await _server.ProcessJsonRpcAsync(new JsonObject
+        {
+            ["jsonrpc"] = "2.0",
+            ["id"] = 30,
+            ["method"] = "tools/call",
+            ["params"] = new JsonObject
+            {
+                ["name"] = "act",
+                ["arguments"] = new JsonObject
+                {
+                    ["window"] = "Demo",
+                    ["kind"] = "typeText",
+                    ["target"] = "[1]",
+                    ["text"] = "delete everything",
+                    ["submit"] = true
+                }
+            }
+        }, CancellationToken.None);
+        Assert.Equal(1, confirmCalls);
+        Assert.Equal(-32001, submitResp!["error"]!["code"]!.GetValue<int>());
+
+        // 2. Pure typeText without submit or click/enter — no false-positive confirmation
+        var pureResp = await _server.ProcessJsonRpcAsync(new JsonObject
+        {
+            ["jsonrpc"] = "2.0",
+            ["id"] = 31,
+            ["method"] = "tools/call",
+            ["params"] = new JsonObject
+            {
+                ["name"] = "act",
+                ["arguments"] = new JsonObject
+                {
+                    ["window"] = "Demo",
+                    ["steps"] = new JsonArray(new JsonObject
+                    {
+                        ["kind"] = "typeText",
+                        ["target"] = "[1]",
+                        ["text"] = "display information and send notes"
+                    })
+                }
+            }
+        }, CancellationToken.None);
+        Assert.Equal(1, confirmCalls);
+        Assert.Null(pureResp!["error"]);
+    }
+
     public async Task DisposeAsync()
     {
         await _server.DisposeAsync();

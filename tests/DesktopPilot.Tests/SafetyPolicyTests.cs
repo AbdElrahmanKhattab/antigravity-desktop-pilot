@@ -84,6 +84,119 @@ public sealed class SafetyPolicyTests
         Assert.True(res.RequiresConfirmation);
     }
 
+    [Theory]
+    [InlineData("Display Settings")]
+    [InlineData("System Information")]
+    [InlineData("Sender Name")]
+    [InlineData("Payload Preview")]
+    [InlineData("عرض الإعدادات")]
+    [InlineData("معلومات النظام")]
+    [InlineData("حول التطبيق")]
+    public void Does_Not_FalsePositive_On_Benign_Substrings_In_Targets(string target)
+    {
+        var policy = new SafetyPolicy();
+        var args = new JsonObject
+        {
+            ["steps"] = new JsonArray(new JsonObject { ["kind"] = "click", ["target"] = target })
+        };
+        var res = policy.ValidateToolCall("act", args);
+        Assert.True(res.Allowed);
+        Assert.False(res.RequiresConfirmation);
+    }
+
+    [Fact]
+    public void Pure_TypeText_Prose_Does_Not_FalsePositive_Unless_Submitted_In_Same_Batch()
+    {
+        var policy = new SafetyPolicy();
+
+        // Pure text entry without submit key/click -> no false positive
+        var pureType = new JsonObject
+        {
+            ["steps"] = new JsonArray(new JsonObject
+            {
+                ["kind"] = "typeText",
+                ["target"] = "[37]",
+                ["text"] = "Please send me the display information and buy notes — ارسلها لاحقا"
+            })
+        };
+        var pureRes = policy.ValidateToolCall("act", pureType);
+        Assert.True(pureRes.Allowed);
+        Assert.False(pureRes.RequiresConfirmation);
+
+        // Paired with submit: true -> requires confirmation
+        var withSubmitFlag = new JsonObject
+        {
+            ["steps"] = new JsonArray(new JsonObject
+            {
+                ["kind"] = "typeText",
+                ["target"] = "[37]",
+                ["text"] = "Please delete this account",
+                ["submit"] = true
+            })
+        };
+        Assert.True(policy.ValidateToolCall("act", withSubmitFlag).RequiresConfirmation);
+
+        // Paired with key: enter in same act batch -> requires confirmation
+        var withEnter = new JsonObject
+        {
+            ["steps"] = new JsonArray(
+                new JsonObject { ["kind"] = "typeText", ["target"] = "[37]", ["text"] = "delete all" },
+                new JsonObject { ["kind"] = "key", ["key"] = "enter" })
+        };
+        Assert.True(policy.ValidateToolCall("act", withEnter).RequiresConfirmation);
+
+        // Paired with following click in same act batch -> fail-safe requires confirmation
+        var withClick = new JsonObject
+        {
+            ["steps"] = new JsonArray(
+                new JsonObject { ["kind"] = "typeText", ["target"] = "[37]", ["text"] = "how to delete a folder" },
+                new JsonObject { ["kind"] = "click", ["target"] = "[40]" })
+        };
+        Assert.True(policy.ValidateToolCall("act", withClick).RequiresConfirmation);
+    }
+
+    [Theory]
+    [InlineData("Send Email")]
+    [InlineData("Pay $50")]
+    [InlineData("Delete Account")]
+    [InlineData("Format Drive")]
+    [InlineData("Confirm Order")]
+    [InlineData("ارسل الرسالة")]
+    [InlineData("أرسل")]
+    [InlineData("إرسال")]
+    [InlineData("ارسلها")]
+    [InlineData("احذفه")]
+    [InlineData("حذف الحساب")]
+    [InlineData("الحذف")]
+    [InlineData("تأكيدها")]
+    [InlineData("تأكيد الطلب")]
+    [InlineData("دفع الفاتورة")]
+    [InlineData("إزالة")]
+    public void TruePositive_English_And_Arabic_Including_AttachedForms_Require_Confirmation(string target)
+    {
+        var policy = new SafetyPolicy();
+        var args = new JsonObject
+        {
+            ["steps"] = new JsonArray(new JsonObject { ["kind"] = "click", ["target"] = target })
+        };
+        var res = policy.ValidateToolCall("act", args);
+        Assert.True(res.Allowed);
+        Assert.True(res.RequiresConfirmation);
+    }
+
+    [Fact]
+    public void Delete_Key_Step_Still_Requires_Confirmation()
+    {
+        var policy = new SafetyPolicy();
+        var args = new JsonObject
+        {
+            ["steps"] = new JsonArray(new JsonObject { ["kind"] = "key", ["key"] = "delete" })
+        };
+        var res = policy.ValidateToolCall("act", args);
+        Assert.True(res.Allowed);
+        Assert.True(res.RequiresConfirmation);
+    }
+
     [Fact]
     public void Launch_Allows_Safe_Apps_Blocks_Shells_And_Confirms_Unknown()
     {
