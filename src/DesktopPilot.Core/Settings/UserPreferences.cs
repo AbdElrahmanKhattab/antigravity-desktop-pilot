@@ -13,6 +13,7 @@ public sealed record UserPreferences
     public long SessionTokenWarningThreshold { get; init; } = 120_000;
     public bool AdhdModeEnabled { get; init; }
     public string HudAccentHex { get; init; } = "#38BDF8";
+    public bool UseMinimalCustomAgent { get; init; } = true;
 }
 
 public sealed class UserPreferencesStore

@@ -78,6 +78,34 @@ public sealed class AcpSessionClient : IAsyncDisposable
     public string ActiveModel { get; private set; } = DefaultModel;
     public bool IsRunning => _process is { HasExited: false };
     public bool IsSensitiveMode { get; set; }
+    public bool UseMinimalCustomAgent { get; set; }
+
+    public const string CustomAgentName = "desktop-pilot";
+    private const string CustomAgentMarkdown =
+        "---\n" +
+        "name: desktop-pilot\n" +
+        "description: Fast Windows UIA-first desktop automation agent\n" +
+        "mainAgent: true\n" +
+        "subagent: false\n" +
+        "tools: []\n" +
+        "inheritCustomizations: false\n" +
+        "excludeDefaultComponents: true\n" +
+        "---\n" +
+        "You control Windows strictly through the provided desktop-pilot MCP tools. Act directly and concisely with zero narration.\n";
+
+    public string EnsureIsolatedCustomAgentFile()
+    {
+        var agentsDir = Path.Combine(_workspaceDir, ".agents", "agents");
+        Directory.CreateDirectory(agentsDir);
+        var filePath = Path.Combine(agentsDir, $"{CustomAgentName}.md");
+        File.WriteAllText(filePath, CustomAgentMarkdown, new UTF8Encoding(false));
+        return filePath;
+    }
+
+    public string BuildAcpArguments() =>
+        UseMinimalCustomAgent
+            ? $"acp --process-per-session --include-default-customizations=false --agent {CustomAgentName}"
+            : "acp --process-per-session --include-default-customizations=false";
 
     public event Action<string>? TextChunkReceived;
     public event Action<string>? ThoughtChunkReceived;
@@ -104,10 +132,13 @@ public sealed class AcpSessionClient : IAsyncDisposable
         _lastBridgePort = bridgePort;
         _lastBridgeToken = bridgeToken;
 
+        if (UseMinimalCustomAgent)
+            EnsureIsolatedCustomAgentFile();
+
         var psi = new ProcessStartInfo
         {
             FileName = _agyPath,
-            Arguments = "acp --process-per-session --include-default-customizations=false",
+            Arguments = BuildAcpArguments(),
             UseShellExecute = false,
             RedirectStandardInput = true,
             RedirectStandardOutput = true,

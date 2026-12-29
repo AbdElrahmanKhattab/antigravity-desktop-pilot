@@ -287,7 +287,10 @@ public partial class App : System.Windows.Application
                     : _pill.RequestApprovalDecisionAsync(reason, canLease);
             _bridge.Start();
 
-            _acp = new AcpSessionClient(memory: _memory);
+            _acp = new AcpSessionClient(memory: _memory)
+            {
+                UseMinimalCustomAgent = ResolveUseMinimalCustomAgent(_prefs.UseMinimalCustomAgent)
+            };
             _acp.TextChunkReceived += chunk =>
             {
                 _activeTurnTelemetry?.MarkFirstModelActivity();
@@ -504,6 +507,16 @@ public partial class App : System.Windows.Application
         _pill.SetFooter(next
             ? "⚡ Session Auto-Allow ON — permissions skipped until New Session, E-Stop (Ctrl+Alt+F12), or Exit"
             : "Session Auto-Allow OFF — normal confirmation gates active");
+    }
+
+    private static bool ResolveUseMinimalCustomAgent(bool defaultValue)
+    {
+        var env = Environment.GetEnvironmentVariable("PILOT_CUSTOM_AGENT");
+        if (string.Equals(env, "0", StringComparison.Ordinal) || string.Equals(env, "false", StringComparison.OrdinalIgnoreCase))
+            return false;
+        if (string.Equals(env, "1", StringComparison.Ordinal) || string.Equals(env, "true", StringComparison.OrdinalIgnoreCase))
+            return true;
+        return defaultValue;
     }
 
     private static bool IsPilotMcpTool(string title) => title is
@@ -1339,7 +1352,10 @@ public partial class App : System.Windows.Application
         int targetHwnd = new WindowInteropHelper(smokeWin).Handle.ToInt32();
         try
         {
-            await using var acp = new AcpSessionClient(workspaceDir: Path.Combine(tempDir, "acp"), memory: memory);
+            await using var acp = new AcpSessionClient(workspaceDir: Path.Combine(tempDir, "acp"), memory: memory)
+            {
+                UseMinimalCustomAgent = ResolveUseMinimalCustomAgent(defaultValue: true)
+            };
             var toolCalls = new List<string>();
             acp.ToolCallReceived += t => toolCalls.Add(t);
             acp.PermissionRequested += req =>
