@@ -369,6 +369,43 @@ public sealed class OverlayAndAutoAllowTests : IDisposable
         Assert.False(bridge.SessionAutoAllow);
     }
 
+    [Fact]
+    public void OverlayCoordinateMath_Handles_NegativeOrigin_MixedDpi_And_OriginShift()
+    {
+        // Primary monitor (0,0,1920,1080) @ 150% DPI (windowScale = 1/1.5),
+        // Secondary monitor left of primary (-1920,0,1920,1080) @ 100% DPI.
+        // Spanning window physical origin is (-1920, 0).
+        double scale150 = 1.0 / 1.5;
+
+        // Point on left monitor at physical (-960, 540) -> delta from origin is (+960, +540)
+        var leftPt = OverlayCoordinateMath.PhysicalPointToOverlayDip(-960, 540, -1920, 0, scale150, scale150);
+        Assert.Equal(640.0, leftPt.X, precision: 4);
+        Assert.Equal(360.0, leftPt.Y, precision: 4);
+
+        // Point on primary monitor at physical (960, 540) -> delta from origin is (+2880, +540)
+        var primaryPt = OverlayCoordinateMath.PhysicalPointToOverlayDip(960, 540, -1920, 0, scale150, scale150);
+        Assert.Equal(1920.0, primaryPt.X, precision: 4);
+        Assert.Equal(360.0, primaryPt.Y, precision: 4);
+
+        // Vertical negative monitor above primary: physical origin (0, -1080) @ 125% DPI (0.8)
+        var topRect = OverlayCoordinateMath.PhysicalRectToOverlayDip(100, -980, 400, 300, 0, -1080, 0.8, 0.8, minWidth: 32, minHeight: 28);
+        Assert.Equal(80.0, topRect.X, precision: 4);
+        Assert.Equal(80.0, topRect.Y, precision: 4);
+        Assert.Equal(320.0, topRect.Width, precision: 4);
+        Assert.Equal(240.0, topRect.Height, precision: 4);
+
+        // After left monitor disconnects, virtual origin shifts from -1920 back to 0:
+        // Same physical primary point (960, 540) re-projects cleanly to (640, 360)
+        var shiftedPt = OverlayCoordinateMath.PhysicalPointToOverlayDip(960, 540, 0, 0, scale150, scale150);
+        Assert.Equal(640.0, shiftedPt.X, precision: 4);
+        Assert.Equal(360.0, shiftedPt.Y, precision: 4);
+
+        // Clamping keeps banners inside canvas bounds
+        var clamped = OverlayCoordinateMath.ClampToCanvas(-50, 2000, 300, 100, canvasWidth: 1280, canvasHeight: 720, margin: 12);
+        Assert.Equal(12.0, clamped.X, precision: 4);
+        Assert.Equal(608.0, clamped.Y, precision: 4);
+    }
+
     public void Dispose()
     {
         if (Directory.Exists(_tempDir)) Directory.Delete(_tempDir, true);
