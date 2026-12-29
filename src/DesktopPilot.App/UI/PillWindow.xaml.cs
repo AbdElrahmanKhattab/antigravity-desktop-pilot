@@ -120,7 +120,7 @@ public partial class PillWindow : Window
 
     public void SetState(string label, string hexColor, bool readyForInput, bool isThinkingOrActing = false)
     {
-        Dispatcher.Invoke(() =>
+        Dispatcher.BeginInvoke(() =>
         {
             StateLabel.Text = label;
             var color = (System.Windows.Media.Color)System.Windows.Media.ColorConverter.ConvertFromString(hexColor);
@@ -196,7 +196,7 @@ public partial class PillWindow : Window
 
     public void SetThought(string text)
     {
-        Dispatcher.Invoke(() =>
+        Dispatcher.BeginInvoke(() =>
         {
             var trimmed = text.Replace('\r', ' ').Replace('\n', ' ').Trim();
             if (string.IsNullOrEmpty(trimmed)) return;
@@ -299,7 +299,7 @@ public partial class PillWindow : Window
 
     public void SetOutput(string text)
     {
-        Dispatcher.Invoke(() =>
+        Dispatcher.BeginInvoke(() =>
         {
             OutputText.FlowDirection = ContainsArabic(text)
                 ? System.Windows.FlowDirection.RightToLeft
@@ -319,7 +319,7 @@ public partial class PillWindow : Window
 
     public void AddStepChip(string label)
     {
-        Dispatcher.Invoke(() =>
+        Dispatcher.BeginInvoke(() =>
         {
             StepsPanel.Visibility = Visibility.Visible;
             var chip = new Border

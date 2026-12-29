@@ -80,6 +80,7 @@ public sealed class McpBridgeServer : IAsyncDisposable
     public event Action<PilotCursorCommand>? PilotCursorRequested;
     public event Action<bool>? SessionAutoAllowChanged;
     public event Action<int>? McpToolsListed;
+    public event Action<string, long>? ToolExecutionMeasured;
     public event Action<string>? SensitiveSessionPaused;
     public event Action<string>? ScopeExpansionRequested;
     public Func<string, string, Task<bool>>? ConfirmIrreversibleAsync { get; set; }
@@ -609,8 +610,11 @@ public sealed class McpBridgeServer : IAsyncDisposable
 
             EmitOverlayForTool(tname, targs);
 
+            var toolSw = Stopwatch.StartNew();
             _audit.Log("mcp_tool_call", new JsonObject { ["tool"] = tname, ["args"] = targs?.DeepClone() });
             var resp = await _backend.ForwardRequestAsync("tools/call", @params, idNode, ct);
+            toolSw.Stop();
+            try { ToolExecutionMeasured?.Invoke(tname, toolSw.ElapsedMilliseconds); } catch { }
 
             if (tname.Equals("windows", StringComparison.OrdinalIgnoreCase))
             {

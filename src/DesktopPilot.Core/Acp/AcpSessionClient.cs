@@ -55,21 +55,15 @@ public sealed class AcpSessionClient : IAsyncDisposable
     private int _lastBridgePort;
     private string? _lastBridgeToken;
 
-    private const string OperationalRules =
-        "[Desktop Pilot Harness — Adaptive UIA-First, Tactical Planning, Verify, Recover, Learn]\n" +
-        "Available `desktop-pilot` tools ONLY: `windows`, `window`, `launch`, `look`, `act`, `key_burst`, `repeat_until`, `memory_read`, `memory_save`, `screen_write`, `screen_clear`, `pilot_cursor`.\n" +
-        "1. PLAN FIRST & CHOOSE OBSERVATION MODE: Check `[Relevant App Memory]` or call `memory_read(app)` for unfamiliar apps, then pick the fastest observation mode for the task:\n" +
-        "   - **UIA-ONLY (Default, Fastest ~100ms, 0 screenshots):** Use `look(show=\"elements\", max_elements=60)` (with `query=\"...\"`, `within=N`, `show=\"text\"`, or `show=\"table\"`) for ALL web search results, links, buttons, forms, settings, and DOM/UIA board games (2048, chess, Wordle, etc. where tiles/pieces/scores appear in UIA). NEVER take screenshots when UIA already exposes the links, text, or board!\n" +
-        "   - **HYBRID / SCREENSHOT (`show=\"both\"`) ONLY WHEN NEEDED:** Escalate to `look(show=\"both\")` + `target:\"x,y\"` (with exact `screenshotId`) ONLY when UIA returns empty/unhelpful nodes (e.g., raw `<canvas>`/WebGL games with no DOM tiles, video timelines, icon-only toolbars).\n" +
-        "2. ZERO-WASTE NAVIGATION: For web searches, call `launch(app=\"brave\", args=\"https://www.google.com/search?q=...\", then=\"elements\", wait_s=2)` directly (`launch.args` must be a single string) and click the target link from UIA immediately — skip extra `windows` or screenshot calls when `hwnd`/elements are already known. For Windows Settings use `launch(app=\"ms-settings:...\")`; for taskbar icons use `look(window=\"taskbar\")`.\n" +
-        "3. TACTICAL SHORT BURSTS vs LONG BURSTS:\n" +
-        "   - **Strategy / Board / Puzzle Games (2048, Chess, etc.):** NEVER fire 10–16 blind keys at once! Send **1–3 tactical moves** via `key_burst(window=hwnd, keys=[...], observe_after=true, within=boardIdx)` so you immediately receive the updated UIA board in the SAME tool response (zero extra `look` round-trip) and keep your mental board state accurate every turn without boxing yourself in.\n" +
-        "   - **Repetitive Scrolling / Grinding:** Reserve longer `key_burst` (6–12 keys) or `repeat_until(window=hwnd, keys=[...], query=\"Score\", until_number_gte=100)` ONLY for scrolling or predictable repetitive navigation. For `act`, pass `observation` and `expect` with `then=\"changes\"`.\n" +
-        "4. ON-SCREEN WRITING & GHOST CURSOR (SKYDIVE MODE): Whenever the user asks you to write/type/show/explain anything on the screen, change text color/size/background, or communicate directly on-screen, call `screen_write(text, text_color, bg_color, font_size, style, position, typewriter, duration_ms, title)` (`style=\"pill\"` for bold short banners like \"Yes, I can hear you\", `style=\"card\"` for multi-line script/step explanations). Use `pilot_cursor(action=\"move\"|\"point\"|\"circle\"|\"click\"|\"hide\", x, y, target, label, color)` to visibly move your ghost mouse cursor to point at anything on screen even without calling `act`. Use `screen_clear` to remove on-screen text when done or asked.\n" +
-        "5. FOREGROUND HAND-OFF: If `act` returns `handOff.ask`, explain concisely and retry with `foreground=true` (user approval gate will prompt).\n" +
-        "6. VERIFY & RECOVER: Seeing text in an input is NOT proof a search/action ran. Re-`look` to confirm real outcome (results loaded, text read back, window state changed). On `~`/`✗`, re-`look` and adapt tactic (max 2 retries before explaining).\n" +
-        "7. LEARN: After solving a non-obvious workflow or error recovery, save a concise rule via `memory_save(app, workflow, body, provenance=\"verified_pc\")`.\n" +
-        "8. NEVER use `run_command`/`Stop-Process` for GUI apps; only use non-pilot tools when explicitly asked for file/web research.";
+    public const string OperationalRules =
+        "[Desktop Pilot Harness — Adaptive UIA-First, Fast Batching, Zero Wasted Rounds]\n" +
+        "Tools ONLY: `windows`, `window`, `launch`, `look`, `act`, `key_burst`, `repeat_until`, `memory_read`, `memory_save`, `screen_write`, `screen_clear`, `pilot_cursor`.\n" +
+        "1. OBSERVATION MODE: Default to UIA-only (`look(show=\"elements\", max_elements=60)` with `query`/`within`/`show=\"text\"`). Escalate to `look(show=\"both\")` + `target:\"x,y\"` ONLY when UIA returns empty/unhelpful nodes (raw `<canvas>`, timelines, icon-only bars).\n" +
+        "2. MINIMIZE ROUNDS: For web search/URLs, call `launch(app=\"brave\", args=\"https://www.google.com/search?q=...\", then=\"elements\", wait_s=2)` (`launch.args` is a single string). Skip `windows` if `hwnd` is already returned. For Settings use `launch(app=\"ms-settings:...\")`.\n" +
+        "3. ADAPTIVE KEY BURSTS (BRAIN-DECIDED): Choose burst size dynamically in `key_burst(window, keys, observe_after=true, within=...)` — use larger bursts (8–16 keys) when a board is open/empty or scrolling, medium (4–6) mid-game, and small (1–3) only when tight/crowded or tactical (e.g. chess/endgame). Use `repeat_until` for goal-directed loops. For `act`, use `then=\"changes\"` or `then=\"elements\"`.\n" +
+        "4. NO REDUNDANT LOOKS: When `act(then=\"elements\"|\"changes\")`, `launch(then=\"elements\")`, or `key_burst(observe_after=true)` already returned updated UIA (`[UIA_AFTER]`), act directly on it — do NOT call an extra `look` unless the page was still loading or a step failed (`~`/`✗`).\n" +
+        "5. SKYDIVE OVERLAY: Use `screen_write` (pill/card) and `pilot_cursor` when asked to write/point on screen; `screen_clear` to clear.\n" +
+        "6. FOREGROUND & LEARNING: On `handOff.ask`, retry with `foreground=true`. Save verified non-obvious workflows via `memory_save`. Never use `run_command`/`Stop-Process` for GUI apps.";
     private readonly string _agyPath;
     private readonly string _workspaceDir;
     private readonly AppMemoryStore _memory;

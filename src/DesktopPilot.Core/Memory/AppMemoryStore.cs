@@ -166,12 +166,14 @@ public sealed class AppMemoryStore
         return true;
     }
 
-    public string RetrieveRelevantSections(string appName, string query, int maxChars = 1800)
+    public string RetrieveRelevantSections(string appName, string query, int maxChars = 1800, bool includeStale = false)
     {
         var path = GetAppFilePath(appName);
         if (!File.Exists(path)) return string.Empty;
 
         var sections = ParseSections(File.ReadAllText(path));
+        if (!includeStale)
+            sections = sections.Where(s => s.Provenance != MemoryProvenance.Stale).ToList();
         if (sections.Count == 0) return string.Empty;
 
         var terms = query.Split([' ', ',', '.', ':', ';', '/', '\\'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
