@@ -14,8 +14,17 @@ public sealed record EmergencyStopResult(
 /// </summary>
 public sealed class EmergencyStopCoordinator : IDisposable
 {
+    public static readonly TimeSpan DefaultAsyncStepTimeout = TimeSpan.FromSeconds(4);
+
     private readonly SemaphoreSlim _asyncGate = new(1, 1);
+    private readonly TimeSpan _asyncStepTimeout;
     private long _sequence;
+
+    public EmergencyStopCoordinator(TimeSpan? asyncStepTimeout = null)
+    {
+        var timeout = asyncStepTimeout ?? DefaultAsyncStepTimeout;
+        _asyncStepTimeout = timeout > TimeSpan.Zero ? timeout : DefaultAsyncStepTimeout;
+    }
 
     public async Task<EmergencyStopResult> ExecuteAsync(
         Action? stopBridgeAndRevokeLeases,
@@ -38,11 +47,12 @@ public sealed class EmergencyStopCoordinator : IDisposable
         RunIsolated(errors, "recorder_stop", stopRecorder);
         RunIsolated(errors, "clear_overlays", clearOverlays);
 
-        // Phase 2: Serialized async cleanup so concurrent triggers never deadlock or race UI state.
+        // Phase 2: Serialized, time-bounded async cleanup so an interrupted/hung session reset
+        // can never permanently hold _asyncGate or block subsequent Emergency Stops.
         await _asyncGate.WaitAsync().ConfigureAwait(false);
         try
         {
-            await RunIsolatedAsync(errors, "acp_cancel", cancelAcpAsync).ConfigureAwait(false);
+            await RunIsolatedAsync(errors, "acp_cancel", cancelAcpAsync, _asyncStepTimeout).ConfigureAwait(false);
 
             bool sensitiveActive = false;
             try
@@ -57,7 +67,7 @@ public sealed class EmergencyStopCoordinator : IDisposable
 
             if (sensitiveActive)
             {
-                bool endedCleanly = await RunIsolatedAsync(errors, "sensitive_end", endSensitiveSessionAsync).ConfigureAwait(false);
+                bool endedCleanly = await RunIsolatedAsync(errors, "sensitive_end", endSensitiveSessionAsync, _asyncStepTimeout).ConfigureAwait(false);
                 if (!endedCleanly)
                 {
                     RunIsolated(errors, "sensitive_fallback", fallbackClearSensitive);
@@ -90,12 +100,31 @@ public sealed class EmergencyStopCoordinator : IDisposable
         }
     }
 
-    private static async Task<bool> RunIsolatedAsync(List<string> errors, string stepName, Func<Task>? action)
+    private static async Task<bool> RunIsolatedAsync(List<string> errors, string stepName, Func<Task>? action, TimeSpan timeout)
     {
         if (action is null) return true;
         try
         {
-            await action().ConfigureAwait(false);
+            var task = action();
+            if (task is null) return true;
+
+            using var delayCts = new CancellationTokenSource();
+            var delayTask = Task.Delay(timeout, delayCts.Token);
+            var completed = await Task.WhenAny(task, delayTask).ConfigureAwait(false);
+            if (completed != task)
+            {
+                errors.Add($"{stepName}: timed out after {(int)timeout.TotalMilliseconds}ms");
+                // Observe any late exception so a timed-out task never triggers UnobservedTaskException.
+                _ = task.ContinueWith(
+                    static t => _ = t.Exception,
+                    CancellationToken.None,
+                    TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously,
+                    TaskScheduler.Default);
+                return false;
+            }
+
+            delayCts.Cancel();
+            await task.ConfigureAwait(false);
             return true;
         }
         catch (Exception ex)

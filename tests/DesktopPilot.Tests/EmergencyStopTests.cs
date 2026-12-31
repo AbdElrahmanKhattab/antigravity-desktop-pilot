@@ -112,4 +112,70 @@ public sealed class EmergencyStopTests
         Assert.Equal("STOPPED", uiState);
         Assert.Equal(3, auditCalls);
     }
+
+    [Fact]
+    public async Task Interrupted_MidReset_Releases_Gate_Runs_Fallback_And_Subsequent_Stop_Completes_With_STOPPED()
+    {
+        using var coordinator = new EmergencyStopCoordinator(asyncStepTimeout: TimeSpan.FromMilliseconds(120));
+        var stuckResetTcs = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        bool bridgeStopped = false;
+        bool sensitiveActive = true;
+        bool fallbackCleared = false;
+        string uiState = "Sensitive";
+        int auditCalls = 0;
+
+        // First stop hits a hung/interrupted EndSensitiveSessionAsync (e.g., ACP exited mid-reset).
+        var firstResult = await coordinator.ExecuteAsync(
+            stopBridgeAndRevokeLeases: () => bridgeStopped = true,
+            stopHandsFreeVoice: null,
+            stopRecorder: null,
+            clearOverlays: null,
+            cancelAcpAsync: () => Task.CompletedTask,
+            isSensitiveActive: () => sensitiveActive,
+            endSensitiveSessionAsync: async () =>
+            {
+                await stuckResetTcs.Task;
+                // Mirrors App.EndSensitiveSessionAsync: must NOT overwrite STOPPED if bridgeStopped is true.
+                if (!bridgeStopped)
+                    uiState = "Idle";
+            },
+            fallbackClearSensitive: () =>
+            {
+                fallbackCleared = true;
+                sensitiveActive = false;
+            },
+            setStoppedUi: () => uiState = "STOPPED",
+            logStopped: _ => auditCalls++);
+
+        Assert.True(bridgeStopped);
+        Assert.True(fallbackCleared);
+        Assert.False(sensitiveActive);
+        Assert.Equal("STOPPED", uiState);
+        Assert.Contains(firstResult.Errors, e => e.Contains("sensitive_end: timed out", StringComparison.Ordinal));
+        Assert.Equal(1, auditCalls);
+
+        // Second Emergency Stop must complete promptly (gate was released despite hung reset).
+        var secondTask = coordinator.ExecuteAsync(
+            stopBridgeAndRevokeLeases: () => bridgeStopped = true,
+            stopHandsFreeVoice: null,
+            stopRecorder: null,
+            clearOverlays: null,
+            cancelAcpAsync: () => Task.CompletedTask,
+            isSensitiveActive: () => sensitiveActive,
+            endSensitiveSessionAsync: null,
+            fallbackClearSensitive: null,
+            setStoppedUi: () => uiState = "STOPPED",
+            logStopped: _ => auditCalls++);
+
+        var completed = await Task.WhenAny(secondTask, Task.Delay(TimeSpan.FromSeconds(2)));
+        Assert.Same(secondTask, completed);
+        var secondResult = await secondTask;
+        Assert.Empty(secondResult.Errors);
+        Assert.Equal(2, auditCalls);
+
+        // Even if the delayed/stuck reset finally settles later, final UI state remains "STOPPED".
+        stuckResetTcs.SetResult();
+        await Task.Delay(25);
+        Assert.Equal("STOPPED", uiState);
+    }
 }

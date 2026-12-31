@@ -444,8 +444,12 @@ public partial class App : System.Windows.Application
             try { await _acp.ResetSessionAsync(); } catch { }
         }
         _ = AcpSessionClient.DeleteConversationAsync(sensitiveSessionId);
-        _pill?.SetState("Idle", "#38BDF8", readyForInput: true, isThinkingOrActing: false);
-        _pill?.SetOutput("Sensitive Session ended and local state cleared.");
+        // Never overwrite "STOPPED" with "Idle" if Emergency Stop is active (e.g., delayed teardown).
+        if (_bridge?.IsStopped != true)
+        {
+            _pill?.SetState("Idle", "#38BDF8", readyForInput: true, isThinkingOrActing: false);
+            _pill?.SetOutput("Sensitive Session ended and local state cleared.");
+        }
     }
 
     private void OpenMemoryViewer()
