@@ -197,6 +197,61 @@ public sealed class SafetyPolicyTests
         Assert.True(res.RequiresConfirmation);
     }
 
+    [Theory]
+    [InlineData("delete_account")]
+    [InlineData("DeleteButton")]
+    [InlineData("btn-send-email")]
+    [InlineData("HTMLDeleteBtn")]
+    [InlineData("confirm_order_btn")]
+    public void ActionBearing_Identifiers_Split_On_Snake_Kebab_And_CamelCase_Require_Confirmation(string identifier)
+    {
+        var policy = new SafetyPolicy();
+        var byTarget = new JsonObject
+        {
+            ["steps"] = new JsonArray(new JsonObject { ["kind"] = "click", ["target"] = identifier })
+        };
+        Assert.True(policy.ValidateToolCall("act", byTarget).RequiresConfirmation);
+
+        var bySelector = new JsonObject
+        {
+            ["steps"] = new JsonArray(new JsonObject
+            {
+                ["kind"] = "click",
+                ["selector"] = new JsonObject { ["automationId"] = identifier }
+            })
+        };
+        Assert.True(policy.ValidateToolCall("act", bySelector).RequiresConfirmation);
+    }
+
+    [Fact]
+    public void Benign_Prose_Containing_Identifier_Keywords_In_Pure_TypeText_Does_Not_FalsePositive()
+    {
+        var policy = new SafetyPolicy();
+        var proseArgs = new JsonObject
+        {
+            ["steps"] = new JsonArray(new JsonObject
+            {
+                ["kind"] = "typeText",
+                ["target"] = "[37]",
+                ["text"] = "Document delete_account and DeleteButton in the guide"
+            })
+        };
+        var res = policy.ValidateToolCall("act", proseArgs);
+        Assert.True(res.Allowed);
+        Assert.False(res.RequiresConfirmation);
+
+        var benignIdentifiers = new[] { "DisplaySettingsBtn", "system_information_panel", "sender-name-input" };
+        foreach (var id in benignIdentifiers)
+        {
+            var clickRes = policy.ValidateToolCall("act", new JsonObject
+            {
+                ["steps"] = new JsonArray(new JsonObject { ["kind"] = "click", ["target"] = id })
+            });
+            Assert.True(clickRes.Allowed);
+            Assert.False(clickRes.RequiresConfirmation);
+        }
+    }
+
     [Fact]
     public void Launch_Allows_Safe_Apps_Blocks_Shells_And_Confirms_Unknown()
     {

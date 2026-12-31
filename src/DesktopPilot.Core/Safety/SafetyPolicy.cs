@@ -70,6 +70,8 @@ public sealed class SafetyPolicy
     ];
 
     private static readonly TimeSpan KeywordRegexTimeout = TimeSpan.FromMilliseconds(100);
+    private static readonly Regex CamelBoundaryLowerToUpper = new(@"([\p{Ll}\p{Nd}])([\p{Lu}])", RegexOptions.Compiled, KeywordRegexTimeout);
+    private static readonly Regex CamelBoundaryAcronymToWord = new(@"([\p{Lu}]+)([\p{Lu}][\p{Ll}])", RegexOptions.Compiled, KeywordRegexTimeout);
 
     private static readonly string[] EnglishIrreversibleKeywords =
     [
@@ -590,9 +592,29 @@ public sealed class SafetyPolicy
     private static string NormalizeForIrreversibleCheck(string input)
     {
         if (string.IsNullOrWhiteSpace(input)) return "";
-        var sb = new StringBuilder(input.Length);
-        foreach (char c in input)
+
+        // Split CamelCase / PascalCase boundaries before lowercasing so action-bearing
+        // identifiers like DeleteButton or btnSendEmail match irreversible keywords.
+        string split = input;
+        try
         {
+            split = CamelBoundaryLowerToUpper.Replace(split, "$1 $2");
+            split = CamelBoundaryAcronymToWord.Replace(split, "$1 $2");
+        }
+        catch (RegexMatchTimeoutException)
+        {
+            // Keep original input on timeout.
+        }
+
+        var sb = new StringBuilder(split.Length);
+        foreach (char c in split)
+        {
+            // Split snake_case, kebab-case, dot, slash, and colon identifier separators
+            if (c is '_' or '-' or '/' or '\\' or '.' or ':')
+            {
+                sb.Append(' ');
+                continue;
+            }
             // Strip Arabic diacritics (harakat) and tatweel
             if ((c >= '\u064B' && c <= '\u065F') || c == '\u0670' || c == '\u0640')
                 continue;
