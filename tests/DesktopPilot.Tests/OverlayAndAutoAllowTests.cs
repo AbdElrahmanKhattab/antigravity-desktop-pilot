@@ -406,6 +406,23 @@ public sealed class OverlayAndAutoAllowTests : IDisposable
         Assert.Equal(608.0, clamped.Y, precision: 4);
     }
 
+    [Fact]
+    public void OverlayCoordinateMath_Does_Not_Overflow_Int32_With_Extreme_Coords_And_Negative_Origin()
+    {
+        // int.MaxValue - (-1920) would overflow Int32 to a negative number if subtracted as int before double conversion.
+        var pt = OverlayCoordinateMath.PhysicalPointToOverlayDip(int.MaxValue, int.MaxValue, -1920, -1080, 1.0, 1.0);
+        Assert.True(pt.X > int.MaxValue);
+        Assert.True(pt.Y > int.MaxValue);
+
+        var clamped = OverlayCoordinateMath.ClampToCanvas(pt.X, pt.Y, 20, 20, canvasWidth: 3840, canvasHeight: 1080, margin: 4);
+        Assert.Equal(3816.0, clamped.X, precision: 4);
+        Assert.Equal(1056.0, clamped.Y, precision: 4);
+
+        var rect = OverlayCoordinateMath.PhysicalRectToOverlayDip(int.MaxValue, int.MinValue, 100, 50, -1920, 1080, 0.5, 0.5);
+        Assert.True(rect.X > 0);
+        Assert.True(rect.Y < 0);
+    }
+
     public void Dispose()
     {
         if (Directory.Exists(_tempDir)) Directory.Delete(_tempDir, true);

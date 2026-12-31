@@ -209,11 +209,18 @@ public readonly record struct OverlayDipRect(double X, double Y, double Width, d
     public double Bottom => Y + Height;
 }
 
+public enum OverlayCursorOwner
+{
+    None,
+    Pilot,
+    Intent
+}
+
 /// <summary>
 /// Pure coordinate math for a single spanning PerMonitorV2 overlay Window.
 /// Converts physical screen pixels to overlay-relative Canvas DIPs by subtracting
-/// the overlay window's physical top-left origin and applying the window's own
-/// TransformFromDevice scale (never dividing by a secondary monitor's DPI directly).
+/// the overlay window's physical top-left origin in double precision (avoiding Int32 overflow)
+/// and applying the window's own TransformFromDevice scale (never dividing by a secondary monitor's DPI directly).
 /// </summary>
 public static class OverlayCoordinateMath
 {
@@ -224,8 +231,8 @@ public static class OverlayCoordinateMath
         int windowPhysOriginY,
         double windowScaleX,
         double windowScaleY) =>
-        new((physX - windowPhysOriginX) * windowScaleX,
-            (physY - windowPhysOriginY) * windowScaleY);
+        new((((double)physX - windowPhysOriginX) * windowScaleX),
+            (((double)physY - windowPhysOriginY) * windowScaleY));
 
     public static OverlayDipRect PhysicalRectToOverlayDip(
         int physX,
@@ -238,10 +245,10 @@ public static class OverlayCoordinateMath
         double windowScaleY,
         double minWidth = 0,
         double minHeight = 0) =>
-        new((physX - windowPhysOriginX) * windowScaleX,
-            (physY - windowPhysOriginY) * windowScaleY,
-            Math.Max(minWidth, physWidth * windowScaleX),
-            Math.Max(minHeight, physHeight * windowScaleY));
+        new((((double)physX - windowPhysOriginX) * windowScaleX),
+            (((double)physY - windowPhysOriginY) * windowScaleY),
+            Math.Max(minWidth, (double)physWidth * windowScaleX),
+            Math.Max(minHeight, (double)physHeight * windowScaleY));
 
     public static OverlayDipPoint ClampToCanvas(
         double dipX,
