@@ -163,7 +163,10 @@ public partial class OverlayWindow : Window
     protected override void OnDpiChanged(DpiScale oldDpi, DpiScale newDpi)
     {
         base.OnDpiChanged(oldDpi, newDpi);
-        RefreshVirtualScreenBounds();
+        if (Dispatcher.HasShutdownStarted || Dispatcher.HasShutdownFinished)
+            return;
+        // Defer until WPF finishes applying the DPI-change window rect and final TransformFromDevice scale.
+        Dispatcher.BeginInvoke(DispatcherPriority.Loaded, RefreshVirtualScreenBounds);
     }
 
     private void OnDisplaySettingsChanged(object? sender, EventArgs e)
@@ -202,6 +205,20 @@ public partial class OverlayWindow : Window
         var (originX, originY) = GetWindowPhysicalOrigin();
         var (scaleX, scaleY) = GetDpiScale();
 
+        // Reproject a still-visible TargetBox from _activeIntent regardless of cursor ownership.
+        if (_activeIntent is { } visibleIntent && TargetBox.Visibility == Visibility.Visible)
+        {
+            var box = OverlayCoordinateMath.PhysicalRectToOverlayDip(
+                visibleIntent.X, visibleIntent.Y, visibleIntent.Width, visibleIntent.Height,
+                originX, originY, scaleX, scaleY,
+                minWidth: 28, minHeight: 22);
+            var accentHex = PilotOverlayTheme.AccentHex(visibleIntent.Mood);
+            var accent = ParseWpfColor(accentHex, "#38BDF8");
+            UpdateTargetLockBrackets(box.Width, box.Height, accent, new SolidColorBrush(accent));
+            Canvas.SetLeft(TargetBox, box.X);
+            Canvas.SetTop(TargetBox, box.Y);
+        }
+
         if (_cursorOwner == OverlayCursorOwner.Pilot && _cursorPinnedByPilot && _lastCursorCmd is { } cursorCmd)
         {
             // Stop active flight/orbit animations so the next timer tick cannot overwrite the refreshed position.
@@ -220,15 +237,6 @@ public partial class OverlayWindow : Window
                 intent.X, intent.Y, intent.Width, intent.Height,
                 originX, originY, scaleX, scaleY,
                 minWidth: 28, minHeight: 22);
-
-            if (TargetBox.Visibility == Visibility.Visible)
-            {
-                var accentHex = PilotOverlayTheme.AccentHex(intent.Mood);
-                var accent = ParseWpfColor(accentHex, "#38BDF8");
-                UpdateTargetLockBrackets(box.Width, box.Height, accent, new SolidColorBrush(accent));
-                Canvas.SetLeft(TargetBox, box.X);
-                Canvas.SetTop(TargetBox, box.Y);
-            }
 
             if (PilotCursorGroup.Visibility == Visibility.Visible)
             {
@@ -982,7 +990,7 @@ public partial class OverlayWindow : Window
             double targetDipX = clamped.X;
             double targetDipY = clamped.Y;
 
-            _activeIntent = null;
+            // Keep _activeIntent intact so a still-visible TargetBox still repositions on display changes.
             _cursorOwner = OverlayCursorOwner.Pilot;
             _lastCursorCmd = cmd;
             _cursorPinnedByPilot = true;

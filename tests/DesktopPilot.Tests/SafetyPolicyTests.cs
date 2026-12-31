@@ -224,6 +224,9 @@ public sealed class SafetyPolicyTests
     [InlineData("btn-send-email")]
     [InlineData("HTMLDeleteBtn")]
     [InlineData("confirm_order_btn")]
+    [InlineData("Checkout")]
+    [InlineData("CheckOut")]
+    [InlineData("CheckOutButton")]
     public void ActionBearing_Identifiers_Split_On_Snake_Kebab_And_CamelCase_Require_Confirmation(string identifier)
     {
         var policy = new SafetyPolicy();

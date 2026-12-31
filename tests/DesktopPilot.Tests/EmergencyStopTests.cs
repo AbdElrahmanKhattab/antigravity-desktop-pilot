@@ -124,6 +124,8 @@ public sealed class EmergencyStopTests
         string uiState = "Sensitive";
         int auditCalls = 0;
 
+        Task? delayedResetTask = null;
+
         // First stop hits a hung/interrupted EndSensitiveSessionAsync (e.g., ACP exited mid-reset).
         var firstResult = await coordinator.ExecuteAsync(
             stopBridgeAndRevokeLeases: () => bridgeStopped = true,
@@ -132,12 +134,18 @@ public sealed class EmergencyStopTests
             clearOverlays: null,
             cancelAcpAsync: () => Task.CompletedTask,
             isSensitiveActive: () => sensitiveActive,
-            endSensitiveSessionAsync: async () =>
+            endSensitiveSessionAsync: () =>
             {
-                await stuckResetTcs.Task;
-                // Mirrors App.EndSensitiveSessionAsync: must NOT overwrite STOPPED if bridgeStopped is true.
-                if (!bridgeStopped)
-                    uiState = "Idle";
+                delayedResetTask = RunDelayedResetAsync();
+                return delayedResetTask;
+
+                async Task RunDelayedResetAsync()
+                {
+                    await stuckResetTcs.Task;
+                    // Mirrors App.EndSensitiveSessionAsync: must NOT overwrite STOPPED if bridgeStopped is true.
+                    if (!bridgeStopped)
+                        uiState = "Idle";
+                }
             },
             fallbackClearSensitive: () =>
             {
@@ -173,9 +181,12 @@ public sealed class EmergencyStopTests
         Assert.Empty(secondResult.Errors);
         Assert.Equal(2, auditCalls);
 
-        // Even if the delayed/stuck reset finally settles later, final UI state remains "STOPPED".
+        // Even after the delayed/stuck reset continuation completes, final UI state remains "STOPPED".
+        Assert.NotNull(delayedResetTask);
         stuckResetTcs.SetResult();
-        await Task.Delay(25);
+        var delayedFinished = await Task.WhenAny(delayedResetTask!, Task.Delay(TimeSpan.FromSeconds(2)));
+        Assert.Same(delayedResetTask, delayedFinished);
+        await delayedResetTask!;
         Assert.Equal("STOPPED", uiState);
     }
 }

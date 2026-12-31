@@ -308,18 +308,35 @@ public sealed class AppMemoryStore
                     };
                 }
 
-                for (int idx = 1; idx < parts.Length; idx++)
+                if (parts.Length >= 3 && DatePattern.IsMatch(UnescapeMetadataField(parts[2])))
                 {
-                    var p = parts[idx];
-                    if (ProvenanceTags.Contains(p)) continue;
+                    // Positional layout: [TAG | VERSION | DATE (| URL)]
+                    var rawVer = UnescapeMetadataField(parts[1]);
+                    if (!string.IsNullOrWhiteSpace(rawVer) && !ProvenanceTags.Contains(rawVer))
+                        ver = rawVer;
+                    date = UnescapeMetadataField(parts[2]);
+                    if (parts.Length >= 4)
+                    {
+                        var rawUrl = UnescapeMetadataField(parts[3]);
+                        if (!string.IsNullOrWhiteSpace(rawUrl))
+                            src = rawUrl;
+                    }
+                }
+                else
+                {
+                    for (int idx = 1; idx < parts.Length; idx++)
+                    {
+                        var p = UnescapeMetadataField(parts[idx]);
+                        if (ProvenanceTags.Contains(p)) continue;
 
-                    if (DatePattern.IsMatch(p))
-                        date = p;
-                    else if (p.StartsWith("http://", StringComparison.OrdinalIgnoreCase) ||
-                             p.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
-                        src = p;
-                    else if (!string.IsNullOrWhiteSpace(p))
-                        ver = p;
+                        if (DatePattern.IsMatch(p))
+                            date = p;
+                        else if (p.StartsWith("http://", StringComparison.OrdinalIgnoreCase) ||
+                                 p.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
+                            src = p;
+                        else if (!string.IsNullOrWhiteSpace(p))
+                            ver = p;
+                    }
                 }
             }
             else if (wf is not null)
@@ -353,10 +370,47 @@ public sealed class AppMemoryStore
             MemoryProvenance.Stale => "STALE",
             _ => "INFERRED"
         };
+        var encVer = EscapeMetadataField(s.AppVersion);
+        var encDate = EscapeMetadataField(s.LastVerifiedDate);
         var meta = string.IsNullOrWhiteSpace(s.SourceUrl)
-            ? $"[{tag} | {s.AppVersion} | {s.LastVerifiedDate}]"
-            : $"[{tag} | {s.AppVersion} | {s.LastVerifiedDate} | {s.SourceUrl}]";
+            ? $"[{tag} | {encVer} | {encDate}]"
+            : $"[{tag} | {encVer} | {encDate} | {EscapeMetadataField(s.SourceUrl)}]";
         return $"## [Workflow: {s.WorkflowName}]\nProvenance: {meta}\n{s.Body}";
+    }
+
+    private static string EscapeMetadataField(string? value)
+    {
+        if (string.IsNullOrEmpty(value)) return "";
+        return value.Replace("%", "%25", StringComparison.Ordinal)
+                    .Replace("|", "%7C", StringComparison.Ordinal);
+    }
+
+    private static string UnescapeMetadataField(string value)
+    {
+        if (string.IsNullOrEmpty(value) || !value.Contains('%', StringComparison.Ordinal))
+            return value;
+        var sb = new StringBuilder(value.Length);
+        for (int i = 0; i < value.Length; i++)
+        {
+            if (value[i] == '%' && i + 2 < value.Length)
+            {
+                var seq = value.AsSpan(i + 1, 2);
+                if (seq.Equals("7C", StringComparison.OrdinalIgnoreCase))
+                {
+                    sb.Append('|');
+                    i += 2;
+                    continue;
+                }
+                if (seq.Equals("25", StringComparison.Ordinal))
+                {
+                    sb.Append('%');
+                    i += 2;
+                    continue;
+                }
+            }
+            sb.Append(value[i]);
+        }
+        return sb.ToString();
     }
 
     private static string SanitizeName(string raw) =>

@@ -429,26 +429,40 @@ public partial class App : System.Windows.Application
         }
     }
 
+    private Task? _pendingSensitiveResetTask;
+
     private async Task EndSensitiveSessionAsync()
     {
-        StopHandsFreeVoiceAndWipe();
-        var sensitiveSessionId = _acp?.SessionId;
-        _bridge?.EndSensitiveSessionAndClear();
-        _hudFeed.SetSensitiveMode(false);
-        SyncHudState(HudOrbState.Idle, "STANDBY");
-        _overlay?.SetScopeBorder(null);
-        _pill?.SetSensitiveMode(false);
-        if (_acp is not null)
+        var resetTcs = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _pendingSensitiveResetTask = resetTcs.Task;
+        try
         {
-            _acp.IsSensitiveMode = false;
-            try { await _acp.ResetSessionAsync(); } catch { }
+            StopHandsFreeVoiceAndWipe();
+            var sensitiveSessionId = _acp?.SessionId;
+            _bridge?.EndSensitiveSessionAndClear();
+            _hudFeed.SetSensitiveMode(false);
+            if (_bridge?.IsStopped != true && !_turnActive)
+                SyncHudState(HudOrbState.Idle, "STANDBY");
+            _overlay?.SetScopeBorder(null);
+            _pill?.SetSensitiveMode(false);
+            if (_acp is not null)
+            {
+                _acp.IsSensitiveMode = false;
+                try { await _acp.ResetSessionAsync(); } catch { }
+            }
+            _ = AcpSessionClient.DeleteConversationAsync(sensitiveSessionId);
+            // Never overwrite "STOPPED" or an active turn with "Idle" on delayed teardown.
+            if (_bridge?.IsStopped != true && !_turnActive)
+            {
+                _pill?.SetState("Idle", "#38BDF8", readyForInput: true, isThinkingOrActing: false);
+                _pill?.SetOutput("Sensitive Session ended and local state cleared.");
+            }
         }
-        _ = AcpSessionClient.DeleteConversationAsync(sensitiveSessionId);
-        // Never overwrite "STOPPED" with "Idle" if Emergency Stop is active (e.g., delayed teardown).
-        if (_bridge?.IsStopped != true)
+        finally
         {
-            _pill?.SetState("Idle", "#38BDF8", readyForInput: true, isThinkingOrActing: false);
-            _pill?.SetOutput("Sensitive Session ended and local state cleared.");
+            resetTcs.TrySetResult();
+            if (ReferenceEquals(_pendingSensitiveResetTask, resetTcs.Task))
+                _pendingSensitiveResetTask = null;
         }
     }
 
@@ -670,6 +684,12 @@ public partial class App : System.Windows.Application
             }
         }
 
+        // Wait for any in-flight Sensitive Session ACP reset so a new prompt never uses the pre-reset session.
+        if (_pendingSensitiveResetTask is { IsCompleted: false } pendingReset)
+        {
+            try { await pendingReset; } catch { }
+        }
+
         _turnActive = true;
         _handsFreeEngine.IsPilotBusy = true;
         var tcs = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -743,25 +763,39 @@ public partial class App : System.Windows.Application
 
             // Show result & restore Ready state IMMEDIATELY — never block turn end on AgyUsageClient.FetchAsync!
             _overlay.SetDoubleEscWatch(false);
-            _overlay.ShowTopStatus("done", CursorMood.Done, stepNumber: 0, showEscHint: false);
-            _ = Task.Delay(1600).ContinueWith(_ => _overlay?.HideTopStatus());
             _overlay.ClearIntent();
             _pill.ClearThought();
             _pill.SetBusyMode(false);
-            if (inSensitive)
-                _pill.SetState("Sensitive", "#A855F7", readyForInput: true, isThinkingOrActing: false);
-            else if (_bridge.SessionAutoAllow)
-                _pill.SetState("Auto-Allow", "#F59E0B", readyForInput: true, isThinkingOrActing: false);
-            else
-                _pill.SetState("Idle", "#38BDF8", readyForInput: true, isThinkingOrActing: false);
             var replySummary = _activeTurnBuffer.Length == 0 ? $"Done ({stopReason})." : _activeTurnBuffer.ToString();
-            if (_activeTurnBuffer.Length == 0) _pill.SetOutput(replySummary);
             _hudFeed.SetLiveThought("");
             _hudFeed.SetLiveVoiceTranscript("");
             _hudFeed.AddTranscript("PILOT", replySummary);
-            _hudWindow?.SetCornerAutoShrink(false);
-            SyncHudState(HudOrbState.Success, "DONE");
-            _ = Task.Delay(1800).ContinueWith(_ => SyncHudState(HudOrbState.Idle, inSensitive ? "SENSITIVE STANDBY" : "STANDBY"));
+
+            if (_bridge?.IsStopped != true)
+            {
+                _overlay.ShowTopStatus("done", CursorMood.Done, stepNumber: 0, showEscHint: false);
+                _ = Task.Delay(1600).ContinueWith(_ =>
+                {
+                    if (_bridge?.IsStopped != true)
+                        _overlay?.HideTopStatus();
+                });
+
+                if (inSensitive)
+                    _pill.SetState("Sensitive", "#A855F7", readyForInput: true, isThinkingOrActing: false);
+                else if (_bridge?.SessionAutoAllow == true)
+                    _pill.SetState("Auto-Allow", "#F59E0B", readyForInput: true, isThinkingOrActing: false);
+                else
+                    _pill.SetState("Idle", "#38BDF8", readyForInput: true, isThinkingOrActing: false);
+
+                if (_activeTurnBuffer.Length == 0) _pill.SetOutput(replySummary);
+                _hudWindow?.SetCornerAutoShrink(false);
+                SyncHudState(HudOrbState.Success, "DONE");
+                _ = Task.Delay(1800).ContinueWith(_ =>
+                {
+                    if (_bridge?.IsStopped != true)
+                        SyncHudState(HudOrbState.Idle, inSensitive ? "SENSITIVE STANDBY" : "STANDBY");
+                });
+            }
 
             if (usage is not null && _quota is not null)
             {
@@ -843,7 +877,8 @@ public partial class App : System.Windows.Application
 
                     _pill?.UpdateAccountQuota(afterQuota);
                     _pill?.UpdateTaskDelta(d5h, dWk, turnDurationMs);
-                    SyncHudState(HudOrbState.Idle, inSensitive ? "SENSITIVE STANDBY" : "STANDBY", afterQuota);
+                    if (_bridge?.IsStopped != true)
+                        SyncHudState(HudOrbState.Idle, inSensitive ? "SENSITIVE STANDBY" : "STANDBY", afterQuota);
                 }
                 catch (Exception bgEx)
                 {
@@ -859,12 +894,15 @@ public partial class App : System.Windows.Application
             _overlay.ClearIntent();
             _pill.ClearThought();
             _pill.SetBusyMode(false);
-            _pill.SetState("Error", "#EF4444", readyForInput: true, isThinkingOrActing: false);
-            _pill.SetOutput($"{ex.Message}\n\n[Diagnostic Log: {DiagnosticErrorLogger.Shared.CurrentLogFilePath}]");
-            _pill.ShowModal(focusInput: false);
             _hudFeed.AddTranscript("ERROR", summary);
-            _hudWindow?.SetCornerAutoShrink(false);
-            SyncHudState(HudOrbState.Error, "ERROR");
+            if (_bridge?.IsStopped != true)
+            {
+                _pill.SetState("Error", "#EF4444", readyForInput: true, isThinkingOrActing: false);
+                _pill.SetOutput($"{ex.Message}\n\n[Diagnostic Log: {DiagnosticErrorLogger.Shared.CurrentLogFilePath}]");
+                _pill.ShowModal(focusInput: false);
+                _hudWindow?.SetCornerAutoShrink(false);
+                SyncHudState(HudOrbState.Error, "ERROR");
+            }
         }
         finally
         {

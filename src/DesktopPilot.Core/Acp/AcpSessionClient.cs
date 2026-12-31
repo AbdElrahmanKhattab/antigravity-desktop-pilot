@@ -70,12 +70,13 @@ public sealed class AcpSessionClient : IAsyncDisposable
     private readonly string _agyPath;
     private readonly string _workspaceDir;
     private readonly AppMemoryStore _memory;
-    private readonly ConcurrentDictionary<long, TaskCompletionSource<JsonObject>> _pending = new();
+    private readonly ConcurrentDictionary<long, (long ProcessGeneration, TaskCompletionSource<JsonObject> Tcs)> _pending = new();
     private readonly SemaphoreSlim _writeLock = new(1, 1);
     private Process? _process;
     private StreamWriter? _stdin;
     private Task? _readLoop;
     private long _nextId = 1;
+    private long _processGeneration;
 
     public string? SessionId { get; private set; }
     public string ActiveModel { get; private set; } = DefaultModel;
@@ -154,7 +155,8 @@ public sealed class AcpSessionClient : IAsyncDisposable
 
         _process = Process.Start(psi) ?? throw new InvalidOperationException("Failed to launch agy.exe acp.");
         _stdin = _process.StandardInput;
-        _readLoop = Task.Run(() => ReadLoopAsync(_process.StandardOutput, ct), ct);
+        var procGen = Interlocked.Increment(ref _processGeneration);
+        _readLoop = Task.Run(() => ReadLoopAsync(_process.StandardOutput, procGen, ct), ct);
         _ = Task.Run(async () =>
         {
             while (!_process.StandardError.EndOfStream)
@@ -305,8 +307,9 @@ public sealed class AcpSessionClient : IAsyncDisposable
     private async Task<JsonObject> CallAsync(string method, JsonObject @params, CancellationToken ct)
     {
         var id = Interlocked.Increment(ref _nextId);
+        var procGen = Volatile.Read(ref _processGeneration);
         var tcs = new TaskCompletionSource<JsonObject>(TaskCreationOptions.RunContinuationsAsynchronously);
-        _pending[id] = tcs;
+        _pending[id] = (procGen, tcs);
 
         var req = new JsonObject
         {
@@ -322,7 +325,7 @@ public sealed class AcpSessionClient : IAsyncDisposable
         return await tcs.Task;
     }
 
-    private async Task ReadLoopAsync(StreamReader reader, CancellationToken ct)
+    private async Task ReadLoopAsync(StreamReader reader, long processGeneration, CancellationToken ct)
     {
         try
         {
@@ -350,8 +353,8 @@ public sealed class AcpSessionClient : IAsyncDisposable
 
                     if (msg["method"] is null && msg["id"] is JsonValue idVal && idVal.TryGetValue<long>(out var rid))
                     {
-                        if (_pending.TryRemove(rid, out var tcs))
-                            tcs.TrySetResult(msg);
+                        if (_pending.TryRemove(rid, out var entry))
+                            entry.Tcs.TrySetResult(msg);
                         continue;
                     }
 
@@ -390,16 +393,18 @@ public sealed class AcpSessionClient : IAsyncDisposable
         }
         finally
         {
-            FailAllPendingRpc("ACP process disconnected.");
+            FailPendingRpcForGeneration(processGeneration, "ACP process disconnected.");
         }
     }
 
-    private void FailAllPendingRpc(string reason)
+    private void FailPendingRpcForGeneration(long processGeneration, string reason)
     {
-        foreach (var id in _pending.Keys)
+        foreach (var kvp in _pending)
         {
-            if (_pending.TryRemove(id, out var tcs))
-                tcs.TrySetException(new IOException(reason));
+            if (kvp.Value.ProcessGeneration != processGeneration)
+                continue;
+            if (_pending.TryRemove(new KeyValuePair<long, (long, TaskCompletionSource<JsonObject>)>(kvp.Key, kvp.Value)))
+                kvp.Value.Tcs.TrySetException(new IOException(reason));
         }
     }
 
@@ -514,11 +519,12 @@ public sealed class AcpSessionClient : IAsyncDisposable
             }
             catch { }
         }
+        var disposingGen = Volatile.Read(ref _processGeneration);
         _process?.Dispose();
         _process = null;
         _stdin = null;
         SessionId = null;
-        FailAllPendingRpc("ACP process disposed.");
+        FailPendingRpcForGeneration(disposingGen, "ACP process disposed.");
     }
 
     public async ValueTask DisposeAsync()

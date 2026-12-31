@@ -76,7 +76,7 @@ public sealed class SafetyPolicy
     private static readonly string[] EnglishIrreversibleKeywords =
     [
         "send", "delete", "remove", "pay", "purchase", "buy", "submit order",
-        "publish", "install", "uninstall", "format", "transfer", "confirm order", "checkout"
+        "publish", "install", "uninstall", "format", "transfer", "confirm order", "checkout", "check out"
     ];
 
     private static readonly string[] ArabicIrreversibleStems =

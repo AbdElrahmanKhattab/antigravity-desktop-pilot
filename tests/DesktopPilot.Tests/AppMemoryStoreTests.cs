@@ -39,6 +39,9 @@ public sealed class AppMemoryStoreTests : IDisposable
     [InlineData("Desktop")]
     [InlineData("132.0.0.1")]
     [InlineData("v4.1.0")]
+    [InlineData("1.0|beta")]
+    [InlineData("1.0%7Ctest")]
+    [InlineData("2026-01-15")]
     public void ParseSections_Preserves_NonV_Versions_Dates_And_Urls_Without_Misreading_Provenance(string version)
     {
         var store = new AppMemoryStore(_tempDir);
