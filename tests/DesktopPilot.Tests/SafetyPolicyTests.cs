@@ -156,6 +156,27 @@ public sealed class SafetyPolicyTests
     }
 
     [Theory]
+    [InlineData("ctrl+return")]
+    [InlineData("control+enter")]
+    [InlineData("ctrl + enter")]
+    [InlineData("Control + Return")]
+    [InlineData("alt + s")]
+    [InlineData("tab enter")]
+    public void Submit_Key_Aliases_And_Whitespace_Require_Confirmation_In_Same_Batch(string submitKey)
+    {
+        var policy = new SafetyPolicy();
+        var args = new JsonObject
+        {
+            ["steps"] = new JsonArray(
+                new JsonObject { ["kind"] = "typeText", ["target"] = "[37]", ["text"] = "delete everything" },
+                new JsonObject { ["kind"] = "key", ["key"] = submitKey })
+        };
+        var res = policy.ValidateToolCall("act", args);
+        Assert.True(res.Allowed);
+        Assert.True(res.RequiresConfirmation);
+    }
+
+    [Theory]
     [InlineData("Send Email")]
     [InlineData("Pay $50")]
     [InlineData("Delete Account")]

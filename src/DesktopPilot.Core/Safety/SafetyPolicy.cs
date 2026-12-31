@@ -506,12 +506,47 @@ public sealed class SafetyPolicy
             if (kind.Equals("key", StringComparison.OrdinalIgnoreCase) ||
                 kind.Equals("press", StringComparison.OrdinalIgnoreCase))
             {
-                var key = (step["key"]?.GetValue<string?>() ?? "").Trim();
-                if (SubmitKeys.Contains(key))
+                if (IsSubmitKeySpec(step["key"]?.GetValue<string?>()))
                     return true;
             }
         }
         return false;
+    }
+
+    private static bool IsSubmitKeySpec(string? rawKey)
+    {
+        if (string.IsNullOrWhiteSpace(rawKey)) return false;
+
+        // 1. Canonicalize whole chord (strip spaces around '+', map modifier/key aliases)
+        var compactChord = CanonicalizeKeyChord(rawKey);
+        if (SubmitKeys.Contains(compactChord))
+            return true;
+
+        // 2. NexusWindows also executes space-separated key specs as key sequences
+        //    (e.g., "ctrl + enter" -> ["ctrl", "+", "enter"] or "tab enter").
+        foreach (var token in rawKey.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries))
+        {
+            if (SubmitKeys.Contains(CanonicalizeKeyChord(token)))
+                return true;
+        }
+        return false;
+    }
+
+    private static string CanonicalizeKeyChord(string raw)
+    {
+        var parts = raw.Split('+', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        if (parts.Length == 0) return "";
+        for (int i = 0; i < parts.Length; i++)
+        {
+            parts[i] = parts[i].ToLowerInvariant() switch
+            {
+                "control" or "lctrl" or "rctrl" or "lcontrol" or "rcontrol" => "ctrl",
+                "lalt" or "ralt" or "menu" => "alt",
+                "return" or "kp_enter" or "numpadenter" => "enter",
+                var other => other
+            };
+        }
+        return string.Join("+", parts);
     }
 
     private static bool IsTextEntryStep(JsonObject step) => TextEntryKinds.Contains(GetStepKind(step));
