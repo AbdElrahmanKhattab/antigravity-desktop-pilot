@@ -21,9 +21,17 @@ public sealed record AppMemorySection(
 
 public sealed class AppMemoryStore
 {
+    private static readonly TimeSpan RegexTimeout = TimeSpan.FromMilliseconds(100);
+
     private static readonly Regex SecretPattern = new(
         @"(AIza[0-9A-Za-z\-_]{20,}|sk-[0-9A-Za-z]{20,}|Bearer\s+[0-9A-Za-z\-_.]{16,}|password\s*[:=]\s*\S+)",
-        RegexOptions.IgnoreCase | RegexOptions.Compiled);
+        RegexOptions.IgnoreCase | RegexOptions.Compiled,
+        RegexTimeout);
+
+    private static readonly Regex DatePattern = new(
+        @"^\d{4}-\d{2}-\d{2}$",
+        RegexOptions.Compiled,
+        RegexTimeout);
 
     private readonly string _rootDir;
 
@@ -305,7 +313,7 @@ public sealed class AppMemoryStore
                     var p = parts[idx];
                     if (ProvenanceTags.Contains(p)) continue;
 
-                    if (Regex.IsMatch(p, @"^\d{4}-\d{2}-\d{2}$"))
+                    if (DatePattern.IsMatch(p))
                         date = p;
                     else if (p.StartsWith("http://", StringComparison.OrdinalIgnoreCase) ||
                              p.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
