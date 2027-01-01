@@ -62,6 +62,9 @@ public sealed class McpBridgeServer : IAsyncDisposable
     private readonly HashSet<string> _sensitiveWindowIds = new(StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<string> _foregroundLeasedWindows = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, string> _checkedAppVersions = new(StringComparer.OrdinalIgnoreCase);
+    private readonly List<TurnToolTraceEntry> _turnTrace = new();
+    private string? _lastTurnAppName;
+    private string? _lastTurnAppVersion;
     private readonly object _stateLock = new();
     private Task? _acceptTask;
     private int _imagesUsedThisTurn;
@@ -155,6 +158,9 @@ public sealed class McpBridgeServer : IAsyncDisposable
         lock (_stateLock)
         {
             _lastElementBounds.Clear();
+            _turnTrace.Clear();
+            _lastTurnAppName = null;
+            _lastTurnAppVersion = null;
         }
         ResetTurnState();
         if (_audit.IsSensitiveMode)
@@ -170,6 +176,19 @@ public sealed class McpBridgeServer : IAsyncDisposable
             _lastCallKey = null;
             _consecutiveSameCalls = 0;
             _foregroundLeasedWindows.Clear();
+            _turnTrace.Clear();
+            _lastTurnAppName = null;
+            _lastTurnAppVersion = null;
+        }
+    }
+
+    public (IReadOnlyList<TurnToolTraceEntry> Entries, string? DetectedApp, string? DetectedVersion) TakeTurnTraceSnapshot()
+    {
+        lock (_stateLock)
+        {
+            if (_sensitiveState?.IsActive == true)
+                return (Array.Empty<TurnToolTraceEntry>(), null, null);
+            return (_turnTrace.ToList(), _lastTurnAppName, _lastTurnAppVersion);
         }
     }
 
@@ -635,6 +654,7 @@ public sealed class McpBridgeServer : IAsyncDisposable
                 CheckActOcclusion(targs, out var occlusionError))
             {
                 _audit.Log("mcp_occlusion_blocked", new JsonObject { ["reason"] = occlusionError });
+                RecordTurnTraceError("act", occlusionError);
                 return ErrorResp(idNode, -32012, occlusionError);
             }
 
@@ -677,6 +697,7 @@ public sealed class McpBridgeServer : IAsyncDisposable
                 {
                     CacheElementBounds(resp);
                     CheckAppVersionStaleness(resp);
+                    RecordTurnTrace(tname, targs, resp, ranNativeBurst: false);
                     CompactToolResponse(tname, resp);
                     AnnotateVisionImages(resp);
                 }
@@ -689,6 +710,7 @@ public sealed class McpBridgeServer : IAsyncDisposable
                 }
                 else
                 {
+                    RecordTurnTrace(tname, targs, resp, ranNativeBurst);
                     if (!ranNativeBurst)
                         InvalidateElementCache();
                     CompactToolResponse(tname, resp);
@@ -698,6 +720,7 @@ public sealed class McpBridgeServer : IAsyncDisposable
             else if (tname.Equals("launch", StringComparison.OrdinalIgnoreCase))
             {
                 await HandleLaunchFocusAndOverlayAsync(targs, resp, ct);
+                RecordTurnTrace(tname, targs, resp, ranNativeBurst: false);
             }
 
             return resp;
@@ -1641,6 +1664,135 @@ public sealed class McpBridgeServer : IAsyncDisposable
         };
     }
 
+    private void RecordTurnTraceError(string toolName, string reason)
+    {
+        if (_sensitiveState?.IsActive == true) return;
+        RecordTurnTraceRaw(new TurnToolTraceEntry(
+            ToolName: toolName,
+            TargetApp: null,
+            AppVersion: null,
+            Succeeded: false,
+            UsedVisionImage: false,
+            UsedMouseBurst: false,
+            KeysOrShortcuts: Array.Empty<string>(),
+            ActionSteps: Array.Empty<string>(),
+            ErrorOrGotcha: reason));
+    }
+
+    private void RecordTurnTraceRaw(TurnToolTraceEntry entry)
+    {
+        if (_sensitiveState?.IsActive == true) return;
+        lock (_stateLock)
+        {
+            if (_turnTrace.Count < 80)
+                _turnTrace.Add(entry);
+            if (!string.IsNullOrWhiteSpace(entry.TargetApp))
+                _lastTurnAppName = entry.TargetApp;
+            if (!string.IsNullOrWhiteSpace(entry.AppVersion))
+                _lastTurnAppVersion = entry.AppVersion;
+        }
+    }
+
+    private void RecordTurnTrace(string toolName, JsonObject? targs, JsonObject resp, bool ranNativeBurst)
+    {
+        if (_sensitiveState?.IsActive == true) return;
+
+        var sc = resp["result"]?["structuredContent"] as JsonObject;
+        string? rawApp = sc?["process"]?.GetValue<string?>() ??
+                         sc?["app"]?.GetValue<string?>() ??
+                         (toolName.Equals("launch", StringComparison.OrdinalIgnoreCase) ? targs?["app"]?.GetValue<string?>() : null);
+
+        string? normalizedApp = AppMemoryStore.NormalizeAppKey(rawApp);
+        if (!string.IsNullOrWhiteSpace(normalizedApp) && SafetyPolicy.IsSensitiveWindow(normalizedApp, normalizedApp))
+            return;
+
+        string? detectedVer = null;
+        if (!string.IsNullOrWhiteSpace(normalizedApp))
+        {
+            lock (_stateLock)
+            {
+                if (_checkedAppVersions.TryGetValue(normalizedApp, out var v))
+                    detectedVer = v;
+            }
+        }
+
+        bool hasError = resp["error"] is not null ||
+                        (resp["result"]?["isError"] is JsonValue ev && ev.TryGetValue<bool>(out var isErr) && isErr);
+        bool usedImage = RequestsImageOutput(targs) ||
+                         (resp["result"]?["content"] is JsonArray ca &&
+                          ca.OfType<JsonObject>().Any(c => string.Equals(c["type"]?.GetValue<string?>(), "image", StringComparison.OrdinalIgnoreCase)));
+
+        string? gotcha = null;
+        var respText = ExtractTextFromContent(resp);
+        if (hasError)
+        {
+            gotcha = resp["error"]?["message"]?.GetValue<string?>() ??
+                     (respText.Contains("focus_lost", StringComparison.OrdinalIgnoreCase) ? "focus_lost" :
+                      respText.Length > 0 ? respText[..Math.Min(120, respText.Length)] : "tool_error");
+        }
+        else if (!string.IsNullOrEmpty(respText) && ContainsHandOffText(respText))
+        {
+            gotcha = "handOff";
+        }
+
+        var keys = new List<string>();
+        var steps = new List<string>();
+
+        if (toolName.Equals("launch", StringComparison.OrdinalIgnoreCase) && !string.IsNullOrWhiteSpace(normalizedApp))
+        {
+            steps.Add($"launch {normalizedApp}");
+        }
+        else if (toolName.Equals("act", StringComparison.OrdinalIgnoreCase) && targs?["steps"] is JsonArray stepArr)
+        {
+            if (ranNativeBurst)
+            {
+                steps.Add($"mouse_burst({stepArr.Count})");
+            }
+            else
+            {
+                foreach (var item in stepArr)
+                {
+                    if (item is not JsonObject st) continue;
+                    var kind = st["kind"]?.GetValue<string?>()?.Trim().ToLowerInvariant() ?? "";
+                    if (kind == "key")
+                    {
+                        var k = st["key"]?.GetValue<string?>()?.Trim();
+                        if (!string.IsNullOrWhiteSpace(k))
+                        {
+                            keys.Add(k);
+                            steps.Add($"key {k}");
+                        }
+                    }
+                    else if (kind is "click" or "double_click" or "right_click" or "menu" or "select")
+                    {
+                        // Never record raw typed text/values — only safe verb + control/menu label when short & non-coordinate
+                        var label = st["path"]?.GetValue<string?>() ??
+                                    (st["selector"] as JsonObject)?["name"]?.GetValue<string?>();
+                        if (!string.IsNullOrWhiteSpace(label) && label.Length <= 32)
+                            steps.Add($"{kind} \"{label}\"");
+                        else
+                            steps.Add(kind);
+                    }
+                    else if (!string.IsNullOrWhiteSpace(kind))
+                    {
+                        steps.Add(kind);
+                    }
+                }
+            }
+        }
+
+        RecordTurnTraceRaw(new TurnToolTraceEntry(
+            ToolName: toolName,
+            TargetApp: normalizedApp,
+            AppVersion: detectedVer,
+            Succeeded: !hasError && gotcha is null,
+            UsedVisionImage: usedImage,
+            UsedMouseBurst: ranNativeBurst,
+            KeysOrShortcuts: keys,
+            ActionSteps: steps,
+            ErrorOrGotcha: gotcha));
+    }
+
     private void SafeRaiseBurstStepPulse(MouseBurstPulse pulse)
     {
         try
@@ -2215,6 +2367,16 @@ public sealed class McpBridgeServer : IAsyncDisposable
 
         var stopTag = string.IsNullOrWhiteSpace(stoppedBy) ? "" : $" stoppedBy={stoppedBy}";
         var summary = $"key_burst: sent={totalSent}/{keys.Count} focusAborted={focusAborted} stopAborted={stopAborted}{stopTag}";
+        RecordTurnTraceRaw(new TurnToolTraceEntry(
+            ToolName: "key_burst",
+            TargetApp: null,
+            AppVersion: null,
+            Succeeded: totalSent > 0 && !focusAborted && !stopAborted,
+            UsedVisionImage: false,
+            UsedMouseBurst: false,
+            KeysOrShortcuts: Array.Empty<string>(),
+            ActionSteps: [$"key_burst({totalSent})"],
+            ErrorOrGotcha: stoppedBy is "stall" or "focus_lost" ? stoppedBy : null));
 
         bool observeAfter = targs?["observe_after"]?.GetValue<bool?>() == true ||
                             targs?["within"] is not null ||

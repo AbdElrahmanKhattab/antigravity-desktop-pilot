@@ -243,7 +243,22 @@ public sealed class AcpSessionClient : IAsyncDisposable
             ActiveModel = modelId;
     }
 
-    public async Task<(string StopReason, AcpUsage? Usage)> SendPromptAsync(string userPrompt, string? appHint = null, CancellationToken ct = default)
+    public (string? AppHint, string? MemoryBlock) ResolveMemoryContext(string userPrompt, string? appHint = null, string? activeProcessName = null)
+    {
+        if (IsSensitiveMode) return (null, null);
+        var resolvedHint = string.IsNullOrWhiteSpace(appHint)
+            ? _memory.DetectAppHint(userPrompt, activeProcessName)
+            : appHint;
+        if (string.IsNullOrWhiteSpace(resolvedHint)) return (null, null);
+        var mem = _memory.RetrieveRelevantSections(resolvedHint, userPrompt);
+        return (resolvedHint, string.IsNullOrWhiteSpace(mem) ? null : mem);
+    }
+
+    public async Task<(string StopReason, AcpUsage? Usage)> SendPromptAsync(
+        string userPrompt,
+        string? appHint = null,
+        CancellationToken ct = default,
+        string? activeProcessName = null)
     {
         if (SessionId is null) throw new InvalidOperationException("ACP session not started.");
 
@@ -261,13 +276,9 @@ public sealed class AcpSessionClient : IAsyncDisposable
         }
         if (!IsSensitiveMode)
         {
-            appHint ??= _memory.DetectAppHint(userPrompt);
-            if (!string.IsNullOrWhiteSpace(appHint))
-            {
-                var mem = _memory.RetrieveRelevantSections(appHint, userPrompt);
-                if (!string.IsNullOrWhiteSpace(mem))
-                    fullPrompt = $"{fullPrompt}\n\n[Relevant App Memory ({appHint})]\n{mem}";
-            }
+            var (resolvedHint, mem) = ResolveMemoryContext(userPrompt, appHint, activeProcessName);
+            if (!string.IsNullOrWhiteSpace(resolvedHint) && !string.IsNullOrWhiteSpace(mem))
+                fullPrompt = $"{fullPrompt}\n\n[Relevant App Memory ({resolvedHint})]\n{mem}";
         }
 
         var resp = await CallAsync("session/prompt", new JsonObject
