@@ -312,14 +312,14 @@ public sealed class McpBridgeServer : IAsyncDisposable
                             {
                                 ["type"] = "string",
                                 ["enum"] = new JsonArray("normal", "burst"),
-                                ["description"] = "Pacing mode: 'normal' (default safe UIA/paced execution) or 'burst' (fast local Win32 SendInput for coordinate mouse click/double_click/right_click/drag steps on a foreground window)."
+                                ["description"] = "Pacing mode: 'normal' (default safe UIA/paced execution) or 'burst' (fast local Win32 SendInput for coordinate mouse click/double_click/right_click/drag/scroll steps on a foreground window)."
                             };
                             actProps["pace_ms"] = new JsonObject
                             {
                                 ["type"] = "integer",
                                 ["minimum"] = 10,
-                                ["maximum"] = 60,
-                                ["description"] = "Inter-step delay in ms when pace='burst' (default 20, clamped 10..60)."
+                                ["maximum"] = 150,
+                                ["description"] = "Inter-step delay in ms when pace='burst' (default 35, clamped 10..150; use 15-25 for independent rapid clicks and 80-120 for stateful select->destination web clicks)."
                             };
                         }
                         filtered.Add(compactTool);
@@ -357,11 +357,11 @@ public sealed class McpBridgeServer : IAsyncDisposable
             var tname = @params?["name"]?.GetValue<string>() ?? "";
             var targs = @params?["arguments"] as JsonObject;
             string actPace = "normal";
-            int actPaceMs = 20;
+            int actPaceMs = 35;
             if (tname.Equals("act", StringComparison.OrdinalIgnoreCase) && targs is not null)
             {
                 actPace = (targs["pace"]?.GetValue<string?>() ?? "normal").Trim().ToLowerInvariant();
-                actPaceMs = Math.Clamp(targs["pace_ms"]?.GetValue<int?>() ?? 20, 10, 60);
+                actPaceMs = Math.Clamp(targs["pace_ms"]?.GetValue<int?>() ?? 35, 10, 150);
                 // Strip bridge-only pacing properties so NexusWindows ("additionalProperties": false) never rejects them
                 targs.Remove("pace");
                 targs.Remove("pace_ms");
@@ -1053,7 +1053,7 @@ public sealed class McpBridgeServer : IAsyncDisposable
 
         if (!annotatedAny || annotatedW <= 0 || annotatedH <= 0) return;
 
-        var note = $"\n[VISION_GRID: {annotatedW}x{annotatedH} px (origin 0,0, grid=100px, labeled intersections every 200px). Read exact x,y directly from the stamped grid lines/labels and aim for element/square centers — NEVER eyeball coordinates.]";
+        var note = $"\n[VISION_GRID: {annotatedW}x{annotatedH} px (origin 0,0; solid CYAN lines every 200px with CENTERED x,y pills; dashed AMBER lines at odd 100px: 100,300,500,700,900...). Each label marks the exact grid LINE crossing — a control/square between 800 and 900 has center ~850, NOT 800!]";
         var firstText = contentArr.OfType<JsonObject>()
             .FirstOrDefault(c => string.Equals(c["type"]?.GetValue<string?>(), "text", StringComparison.OrdinalIgnoreCase));
         if (firstText is not null)
@@ -1458,6 +1458,18 @@ public sealed class McpBridgeServer : IAsyncDisposable
 
                 result.Add(new MouseBurstStep(MouseBurstKind.Drag, ox + fx, oy + fy, ox + tx, oy + ty));
             }
+            else if (kindStr == "scroll")
+            {
+                if (!TryExtractStepPoint(step, out int sx, out int sy))
+                    return false;
+
+                int scrollX = TryGetNumericInt(step["scrollX"]) ?? 0;
+                int scrollY = TryGetNumericInt(step["scrollY"]) ?? 0;
+                if (scrollX == 0 && scrollY == 0)
+                    scrollY = 5;
+
+                result.Add(new MouseBurstStep(MouseBurstKind.Scroll, ox + sx, oy + sy, ScrollX: scrollX, ScrollY: scrollY));
+            }
             else
             {
                 return false;
@@ -1810,7 +1822,7 @@ public sealed class McpBridgeServer : IAsyncDisposable
         if (targs["steps"] is not JsonArray && (targs.ContainsKey("kind") || targs.ContainsKey("action")))
         {
             var single = new JsonObject();
-            foreach (var key in new[] { "kind", "action", "target", "selector", "text", "value", "key", "replace", "submit", "button", "count", "option", "path", "scrollX", "scrollY", "x", "y", "screenshotId", "expect" })
+            foreach (var key in new[] { "kind", "action", "target", "selector", "text", "value", "key", "replace", "submit", "button", "count", "option", "path", "scrollX", "scrollY", "direction", "amount", "delta", "clicks", "notches", "dx", "dy", "x", "y", "screenshotId", "expect" })
             {
                 if (targs.TryGetPropertyValue(key, out var val) && val is not null)
                 {
@@ -1820,6 +1832,10 @@ public sealed class McpBridgeServer : IAsyncDisposable
             }
             targs["steps"] = new JsonArray(single);
         }
+
+        // Strip top-level stray "delta" that some LLMs attach to scroll act() calls
+        int? topLevelDelta = TryGetNumericInt(targs["delta"]);
+        targs.Remove("delta");
 
         if (targs["steps"] is not JsonArray steps) return;
 
@@ -1844,6 +1860,11 @@ public sealed class McpBridgeServer : IAsyncDisposable
                     _ => actName
                 };
                 s.Remove("action");
+            }
+
+            if (string.Equals(s["kind"]?.GetValue<string?>(), "scroll", StringComparison.OrdinalIgnoreCase))
+            {
+                NormalizeScrollStep(s, topLevelDelta);
             }
 
             if (s["key"]?.GetValue<string?>() is string keyName)
@@ -1892,6 +1913,61 @@ public sealed class McpBridgeServer : IAsyncDisposable
         }
 
         targs["steps"] = normalized;
+    }
+
+    private static void NormalizeScrollStep(JsonObject s, int? topLevelDelta)
+    {
+        var dir = s["direction"]?.GetValue<string?>()?.Trim().ToLowerInvariant();
+        int? mag = TryGetNumericInt(s["amount"]) ??
+                   TryGetNumericInt(s["clicks"]) ??
+                   TryGetNumericInt(s["notches"]) ??
+                   TryGetNumericInt(s["delta"]) ??
+                   topLevelDelta;
+        int? dx = TryGetNumericInt(s["dx"]);
+        int? dy = TryGetNumericInt(s["dy"]);
+
+        if (s["scrollY"] is null && s["scrollX"] is null)
+        {
+            if (!string.IsNullOrWhiteSpace(dir))
+            {
+                int amount = Math.Clamp(Math.Abs(mag ?? 5), 1, 25);
+                switch (dir)
+                {
+                    case "down":
+                        s["scrollY"] = amount;
+                        break;
+                    case "up":
+                        s["scrollY"] = -amount;
+                        break;
+                    case "right":
+                        s["scrollX"] = amount;
+                        break;
+                    case "left":
+                        s["scrollX"] = -amount;
+                        break;
+                }
+            }
+            else if (dy.HasValue || dx.HasValue)
+            {
+                if (dy.HasValue && dy.Value != 0) s["scrollY"] = dy.Value;
+                if (dx.HasValue && dx.Value != 0) s["scrollX"] = dx.Value;
+            }
+            else if (mag.HasValue && mag.Value != 0)
+            {
+                // Positive delta or negative delta: Nexus uses scrollY > 0 down, < 0 up.
+                // Common LLM calls send delta=-5 expecting scroll down -> invert negative bare delta when no direction was specified
+                s["scrollY"] = mag.Value < 0 ? -mag.Value : mag.Value;
+            }
+        }
+
+        // Remove non-schema scroll aliases so NexusWindows ("additionalProperties": false) accepts the step cleanly
+        s.Remove("direction");
+        s.Remove("amount");
+        s.Remove("delta");
+        s.Remove("clicks");
+        s.Remove("notches");
+        s.Remove("dx");
+        s.Remove("dy");
     }
 
     private void FilterSensitiveWindows(JsonObject resp)

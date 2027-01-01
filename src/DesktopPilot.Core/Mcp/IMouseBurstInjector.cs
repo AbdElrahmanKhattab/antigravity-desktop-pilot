@@ -5,7 +5,8 @@ public enum MouseBurstKind
     Click,
     DoubleClick,
     RightClick,
-    Drag
+    Drag,
+    Scroll
 }
 
 public sealed record MouseBurstStep(
@@ -13,7 +14,9 @@ public sealed record MouseBurstStep(
     int ScreenX,
     int ScreenY,
     int? ToScreenX = null,
-    int? ToScreenY = null);
+    int? ToScreenY = null,
+    int ScrollX = 0,
+    int ScrollY = 0);
 
 public sealed record MouseBurstPulse(
     int ScreenX,

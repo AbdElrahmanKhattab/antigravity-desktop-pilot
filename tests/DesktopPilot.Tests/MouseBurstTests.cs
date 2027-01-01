@@ -186,7 +186,7 @@ public sealed class MouseBurstTests
             Assert.Contains("[UIA_AFTER]", text);
             Assert.Contains("button \"OK\"", text);
 
-            // Upper clamp check (pace_ms = 500 -> 60)
+            // Upper clamp check (pace_ms = 500 -> 150)
             await server.ProcessJsonRpcAsync(new JsonObject
             {
                 ["jsonrpc"] = "2.0",
@@ -207,7 +207,7 @@ public sealed class MouseBurstTests
                 }
             }, CancellationToken.None);
 
-            Assert.Equal(60, injector.LastPaceMs);
+            Assert.Equal(150, injector.LastPaceMs);
         }
         finally
         {
@@ -519,7 +519,113 @@ public sealed class MouseBurstTests
             Assert.NotNull(props["pace"]);
             Assert.NotNull(props["pace_ms"]);
             Assert.Equal(10, props["pace_ms"]!["minimum"]!.GetValue<int>());
-            Assert.Equal(60, props["pace_ms"]!["maximum"]!.GetValue<int>());
+            Assert.Equal(150, props["pace_ms"]!["maximum"]!.GetValue<int>());
+        }
+        finally
+        {
+            if (Directory.Exists(tempDir)) Directory.Delete(tempDir, true);
+        }
+    }
+
+    [Fact]
+    public async Task Scroll_Step_Normalizes_Direction_Amount_And_Delta_Into_ScrollY_And_Works_In_Burst()
+    {
+        var tempDir = Path.Combine(Path.GetTempPath(), $"dp-mbscr-{Guid.NewGuid():N}");
+        try
+        {
+            var backend = new RecordingBackend();
+            var injector = new FakeMouseBurstInjector();
+            await using var server = new McpBridgeServer(
+                backend,
+                new SafetyPolicy { AllowForeground = true },
+                new AuditLogger(tempDir),
+                mouseBurstInjector: injector);
+
+            // 1. Normal Nexus scroll with direction="down", amount=5 -> normalized to scrollY=5 & invalid keys stripped
+            await server.ProcessJsonRpcAsync(new JsonObject
+            {
+                ["jsonrpc"] = "2.0",
+                ["id"] = 10,
+                ["method"] = "tools/call",
+                ["params"] = new JsonObject
+                {
+                    ["name"] = "act",
+                    ["arguments"] = new JsonObject
+                    {
+                        ["window"] = 888,
+                        ["foreground"] = true,
+                        ["steps"] = new JsonArray(new JsonObject
+                        {
+                            ["kind"] = "scroll",
+                            ["target"] = "1350,500",
+                            ["direction"] = "down",
+                            ["amount"] = 5
+                        })
+                    }
+                }
+            }, CancellationToken.None);
+
+            Assert.Single(backend.Calls);
+            var forwardedStep = backend.Calls[0].Params["arguments"]!["steps"]![0]!.AsObject();
+            Assert.Equal(5, forwardedStep["scrollY"]!.GetValue<int>());
+            Assert.Null(forwardedStep["direction"]);
+            Assert.Null(forwardedStep["amount"]);
+
+            // 2. Top-level stray delta=-5 -> normalized to scrollY=5 and delta stripped
+            await server.ProcessJsonRpcAsync(new JsonObject
+            {
+                ["jsonrpc"] = "2.0",
+                ["id"] = 11,
+                ["method"] = "tools/call",
+                ["params"] = new JsonObject
+                {
+                    ["name"] = "act",
+                    ["arguments"] = new JsonObject
+                    {
+                        ["window"] = 888,
+                        ["foreground"] = true,
+                        ["delta"] = -5,
+                        ["steps"] = new JsonArray(new JsonObject
+                        {
+                            ["kind"] = "scroll",
+                            ["target"] = "1350,500"
+                        })
+                    }
+                }
+            }, CancellationToken.None);
+
+            var forwardedArgs2 = backend.Calls[1].Params["arguments"]!.AsObject();
+            Assert.Null(forwardedArgs2["delta"]);
+            Assert.Equal(5, forwardedArgs2["steps"]![0]!["scrollY"]!.GetValue<int>());
+
+            // 3. Burst scroll routes locally through IMouseBurstInjector
+            await server.ProcessJsonRpcAsync(new JsonObject
+            {
+                ["jsonrpc"] = "2.0",
+                ["id"] = 12,
+                ["method"] = "tools/call",
+                ["params"] = new JsonObject
+                {
+                    ["name"] = "act",
+                    ["arguments"] = new JsonObject
+                    {
+                        ["window"] = 888,
+                        ["foreground"] = true,
+                        ["pace"] = "burst",
+                        ["then"] = "none",
+                        ["steps"] = new JsonArray(new JsonObject
+                        {
+                            ["kind"] = "scroll",
+                            ["target"] = "1350,500",
+                            ["direction"] = "down",
+                            ["amount"] = 6
+                        })
+                    }
+                }
+            }, CancellationToken.None);
+
+            Assert.Equal(1, injector.CallCount);
+            Assert.Equal(new MouseBurstStep(MouseBurstKind.Scroll, 1350, 500, ScrollX: 0, ScrollY: 6), injector.LastSteps[0]);
         }
         finally
         {
