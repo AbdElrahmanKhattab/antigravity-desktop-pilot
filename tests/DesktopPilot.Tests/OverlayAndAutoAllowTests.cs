@@ -423,6 +423,42 @@ public sealed class OverlayAndAutoAllowTests : IDisposable
         Assert.True(rect.Y < 0);
     }
 
+    [Fact]
+    public void PillWindowPlacement_Keeps_Expanded_Modal_On_Secondary_Monitor_And_Resets_To_Primary_TopRight_On_Disconnect()
+    {
+        var primary = new OverlayDipRect(0, 0, 1920, 1040);
+        var rightSecondary = new OverlayDipRect(1920, 0, 1920, 1040);
+        var leftSecondary = new OverlayDipRect(-1920, 0, 1920, 1040);
+
+        // 1. Pill moved to right secondary monitor, then expanded to 500x460 modal -> stays on right secondary monitor!
+        var expandedRight = PillWindowPlacement.ResolveClampedPosition(
+            left: 3600, top: 40, width: 500, height: 460,
+            monitorWorkAreas: [primary, rightSecondary],
+            primaryWorkArea: primary);
+        Assert.True(expandedRight.X >= rightSecondary.X + 8);
+        Assert.True(expandedRight.X + 500 <= rightSecondary.Right - 8);
+        Assert.Equal(40, expandedRight.Y, precision: 4);
+
+        // 2. Pill moved to left secondary monitor (negative X), then expanded -> stays on left secondary monitor!
+        var expandedLeft = PillWindowPlacement.ResolveClampedPosition(
+            left: -200, top: 50, width: 500, height: 460,
+            monitorWorkAreas: [leftSecondary, primary],
+            primaryWorkArea: primary);
+        Assert.True(expandedLeft.X >= leftSecondary.X + 8);
+        Assert.True(expandedLeft.X + 500 <= leftSecondary.Right - 8);
+        Assert.Equal(50, expandedLeft.Y, precision: 4);
+
+        // 3. Secondary monitor disconnected (only primary remains) while Pill was on old secondary monitor ->
+        //    resets cleanly to TOP-RIGHT of primary monitor (not bottom)!
+        var afterDisconnect = PillWindowPlacement.ResolveClampedPosition(
+            left: 3600, top: 800, width: 72, height: 72,
+            monitorWorkAreas: [primary],
+            primaryWorkArea: primary,
+            resetOffscreenToTopRight: true);
+        Assert.Equal(1920 - 72 - 12, afterDisconnect.X, precision: 4);
+        Assert.Equal(20, afterDisconnect.Y, precision: 4);
+    }
+
     public void Dispose()
     {
         if (Directory.Exists(_tempDir)) Directory.Delete(_tempDir, true);

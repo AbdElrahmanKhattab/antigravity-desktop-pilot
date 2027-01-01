@@ -50,6 +50,8 @@ public partial class HudWindow : Window
     public event Action<string>? AccentHexChanged;
     public event Action<bool>? HudActiveChanged;
 
+    private bool _displayEventsSubscribed;
+
     public HudWindow()
     {
         InitializeComponent();
@@ -57,9 +59,73 @@ public partial class HudWindow : Window
         IsVisibleChanged += (_, _) => HudActiveChanged?.Invoke(IsVisible);
         Closed += (_, _) =>
         {
+            if (_displayEventsSubscribed)
+            {
+                Microsoft.Win32.SystemEvents.DisplaySettingsChanged -= OnDisplaySettingsChanged;
+                _displayEventsSubscribed = false;
+            }
             _pendingApproval?.TrySetResult(ApprovalDecision.Deny);
             HudActiveChanged?.Invoke(false);
         };
+    }
+
+    protected override void OnSourceInitialized(EventArgs e)
+    {
+        base.OnSourceInitialized(e);
+        if (!_displayEventsSubscribed)
+        {
+            Microsoft.Win32.SystemEvents.DisplaySettingsChanged += OnDisplaySettingsChanged;
+            _displayEventsSubscribed = true;
+        }
+    }
+
+    private void OnDisplaySettingsChanged(object? sender, EventArgs e)
+    {
+        if (Dispatcher.HasShutdownStarted || Dispatcher.HasShutdownFinished)
+            return;
+        Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Loaded, () =>
+        {
+            if (!IsVisible) return;
+            var (scaleX, scaleY) = GetDpiScale();
+            var all = System.Windows.Forms.Screen.AllScreens
+                .Select(s => new OverlayDipRect(s.WorkingArea.Left * scaleX, s.WorkingArea.Top * scaleY, s.WorkingArea.Width * scaleX, s.WorkingArea.Height * scaleY))
+                .ToList();
+            var primaryScreen = System.Windows.Forms.Screen.PrimaryScreen;
+            var primaryWa = primaryScreen is not null
+                ? new OverlayDipRect(primaryScreen.WorkingArea.Left * scaleX, primaryScreen.WorkingArea.Top * scaleY, primaryScreen.WorkingArea.Width * scaleX, primaryScreen.WorkingArea.Height * scaleY)
+                : new OverlayDipRect(SystemParameters.WorkArea.Left, SystemParameters.WorkArea.Top, SystemParameters.WorkArea.Width, SystemParameters.WorkArea.Height);
+
+            var resolved = PillWindowPlacement.ResolveClampedPosition(
+                Left, Top, ActualWidth > 0 ? ActualWidth : Width, ActualHeight > 0 ? ActualHeight : Height,
+                all, primaryWa, resetOffscreenToTopRight: true);
+            Left = resolved.X;
+            Top = resolved.Y;
+        });
+    }
+
+    private (double ScaleX, double ScaleY) GetDpiScale()
+    {
+        var source = PresentationSource.FromVisual(this);
+        if (source?.CompositionTarget is not null)
+        {
+            var m = source.CompositionTarget.TransformFromDevice;
+            return (m.M11, m.M22);
+        }
+        return (1.0, 1.0);
+    }
+
+    private OverlayDipRect GetCurrentMonitorWorkAreaInDip()
+    {
+        var (scaleX, scaleY) = GetDpiScale();
+        var hwnd = new WindowInteropHelper(this).Handle;
+        if (hwnd != IntPtr.Zero)
+        {
+            var screen = System.Windows.Forms.Screen.FromHandle(hwnd);
+            var wa = screen.WorkingArea;
+            return new OverlayDipRect(wa.Left * scaleX, wa.Top * scaleY, wa.Width * scaleX, wa.Height * scaleY);
+        }
+        var fallback = SystemParameters.WorkArea;
+        return new OverlayDipRect(fallback.Left, fallback.Top, fallback.Width, fallback.Height);
     }
 
     private async void OnLoadedAsync(object sender, RoutedEventArgs e)
@@ -258,11 +324,11 @@ public partial class HudWindow : Window
                 _isCompactCorner = true;
                 SetNoActivateStyle(true);
                 Topmost = true;
-                var wa = SystemParameters.WorkArea;
+                var wa = GetCurrentMonitorWorkAreaInDip();
                 Width = 360;
                 Height = 250;
-                Left = Math.Max(wa.Left + 8, wa.Right - Width - 92); // Leaves room for bottom-right docked orb!
-                Top = Math.Max(wa.Top + 8, wa.Bottom - Height - 16);
+                Left = Math.Max(wa.X + 8, wa.Right - Width - 92); // Leaves room for bottom-right docked orb on the SAME monitor!
+                Top = Math.Max(wa.Y + 8, wa.Bottom - Height - 16);
                 PushState(new { compact = true });
             }
             else if (!compact && _isCompactCorner)

@@ -261,3 +261,131 @@ public static class OverlayCoordinateMath
         new(Math.Clamp(dipX, margin, Math.Max(margin, canvasWidth - itemWidth - margin)),
             Math.Clamp(dipY, margin, Math.Max(margin, canvasHeight - itemHeight - margin)));
 }
+
+/// <summary>
+/// Multi-monitor placement & clamping math for the floating PillWindow.
+/// Keeps the Pill on whichever monitor the user moved it to (via Win+Shift+Arrow or drag),
+/// and resets it cleanly to the top-right of the primary monitor when its monitor disconnects.
+/// </summary>
+public static class PillWindowPlacement
+{
+    public static OverlayDipPoint TopRightOfWorkArea(OverlayDipRect workArea, double width, double marginX = 12.0, double topOffset = 20.0)
+    {
+        double effectiveW = width > 0 ? width : 72.0;
+        double left = Math.Max(workArea.X + marginX, workArea.Right - effectiveW - marginX);
+        double top = workArea.Y + topOffset;
+        return new OverlayDipPoint(left, top);
+    }
+
+    public static OverlayDipPoint ResolveClampedPosition(
+        double left,
+        double top,
+        double width,
+        double height,
+        IReadOnlyList<OverlayDipRect> monitorWorkAreas,
+        OverlayDipRect primaryWorkArea,
+        bool resetOffscreenToTopRight = false,
+        double margin = 8.0)
+    {
+        double effectiveW = width > 0 ? width : 72.0;
+        double effectiveH = height > 0 ? height : 72.0;
+
+        OverlayDipRect? targetMonitor = FindContainingOrIntersectingMonitor(left, top, effectiveW, effectiveH, monitorWorkAreas);
+
+        if (targetMonitor is null)
+        {
+            if (resetOffscreenToTopRight || monitorWorkAreas.Count == 0)
+                return TopRightOfWorkArea(primaryWorkArea, effectiveW);
+
+            targetMonitor = FindNearestMonitor(left + effectiveW / 2.0, top + effectiveH / 2.0, monitorWorkAreas);
+        }
+
+        return ClampInsideWorkArea(left, top, effectiveW, effectiveH, targetMonitor.Value, margin);
+    }
+
+    private static OverlayDipPoint ClampInsideWorkArea(
+        double left,
+        double top,
+        double width,
+        double height,
+        OverlayDipRect wa,
+        double margin)
+    {
+        double clampedLeft = left;
+        double clampedTop = top;
+
+        if (clampedLeft + width > wa.Right - margin)
+            clampedLeft = Math.Max(wa.X + margin, wa.Right - width - margin);
+        if (clampedTop + height > wa.Bottom - margin)
+            clampedTop = Math.Max(wa.Y + margin, wa.Bottom - height - margin);
+        if (clampedLeft < wa.X + margin)
+            clampedLeft = wa.X + margin;
+        if (clampedTop < wa.Y + margin)
+            clampedTop = wa.Y + margin;
+
+        return new OverlayDipPoint(clampedLeft, clampedTop);
+    }
+
+    private static OverlayDipRect? FindContainingOrIntersectingMonitor(
+        double left,
+        double top,
+        double width,
+        double height,
+        IReadOnlyList<OverlayDipRect> monitors)
+    {
+        // Anchor on the orb / window top-left first so expanding a 500px modal near the right edge
+        // of a left-side monitor never spills its center onto the neighboring monitor.
+        double anchorX = left + Math.Min(27.0, width / 2.0);
+        double anchorY = top + Math.Min(27.0, height / 2.0);
+
+        foreach (var wa in monitors)
+        {
+            if (anchorX >= wa.X && anchorX <= wa.Right && anchorY >= wa.Y && anchorY <= wa.Bottom)
+                return wa;
+        }
+
+        double cx = left + width / 2.0;
+        double cy = top + height / 2.0;
+
+        foreach (var wa in monitors)
+        {
+            if (cx >= wa.X && cx <= wa.Right && cy >= wa.Y && cy <= wa.Bottom)
+                return wa;
+        }
+
+        OverlayDipRect? best = null;
+        double bestArea = 0;
+        double right = left + width;
+        double bottom = top + height;
+        foreach (var wa in monitors)
+        {
+            double ix = Math.Max(0, Math.Min(right, wa.Right) - Math.Max(left, wa.X));
+            double iy = Math.Max(0, Math.Min(bottom, wa.Bottom) - Math.Max(top, wa.Y));
+            double area = ix * iy;
+            if (area > bestArea)
+            {
+                bestArea = area;
+                best = wa;
+            }
+        }
+        return best;
+    }
+
+    private static OverlayDipRect FindNearestMonitor(double cx, double cy, IReadOnlyList<OverlayDipRect> monitors)
+    {
+        OverlayDipRect best = monitors[0];
+        double bestDistSq = double.MaxValue;
+        foreach (var wa in monitors)
+        {
+            double dx = cx < wa.X ? wa.X - cx : (cx > wa.Right ? cx - wa.Right : 0);
+            double dy = cy < wa.Y ? wa.Y - cy : (cy > wa.Bottom ? cy - wa.Bottom : 0);
+            double distSq = dx * dx + dy * dy;
+            if (distSq < bestDistSq)
+            {
+                bestDistSq = distSq;
+                best = wa;
+            }
+        }
+        return best;
+    }
+}
