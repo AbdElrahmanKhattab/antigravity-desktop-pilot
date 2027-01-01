@@ -789,6 +789,11 @@ public partial class App : System.Windows.Application
                 prompt = _sensitiveState.Redactor.Redact(prompt, activeScope.RedactionOptions);
             }
 
+            var rawUserPrompt = prompt;
+            var activeProcessName = _sensitiveState?.IsActive == true
+                ? null
+                : WindowFocusHelper.TryGetTopExternalProcessName();
+
             // Local Zero-LLM Browser Fast-Path (strictly disabled in Sensitive Session):
             // Opens the browser + URL and pre-reads UIA locally (~2s, 0 LLM calls) to skip 3-4 cloud round-trips!
             if (_sensitiveState?.IsActive != true &&
@@ -801,13 +806,16 @@ public partial class App : System.Windows.Application
             }
 
             prompt = AdhdPromptFormatter.Apply(prompt, _prefs.AdhdModeEnabled);
-            var (stopReason, usage) = await _acp.SendPromptAsync(prompt);
+            var (stopReason, usage) = await _acp.SendPromptAsync(prompt, activeProcessName: activeProcessName);
             turnSw.Stop();
 
             bool inSensitive = _sensitiveState?.IsActive == true;
             var activeModelId = _acp.ActiveModel;
             var turnDurationMs = turnSw.ElapsedMilliseconds;
             var toolCallsThisTurn = _turnToolCalls;
+            var turnTraceSnapshot = (!inSensitive && _bridge?.IsStopped != true && string.Equals(stopReason, "end_turn", StringComparison.OrdinalIgnoreCase))
+                ? _bridge?.TakeTurnTraceSnapshot()
+                : null;
 
             // Show result & restore Ready state IMMEDIATELY — never block turn end on AgyUsageClient.FetchAsync!
             _overlay.SetDoubleEscWatch(false);
@@ -872,10 +880,40 @@ public partial class App : System.Windows.Application
                 _tray?.ShowBalloon("Desktop Pilot", inSensitive ? "Sensitive task finished." : $"Finished ({stopReason}).");
             }
 
-            // Non-blocking background quota + telemetry analytics persistence
+            // Non-blocking background quota + telemetry analytics + Living App Memory auto-distillation
             var promptCopy = prompt;
             _ = Task.Run(async () =>
             {
+                if (!inSensitive && _memory is not null && turnTraceSnapshot is { Entries.Count: > 0 } snap)
+                {
+                    try
+                    {
+                        var distillApp = snap.DetectedApp ?? _memory.DetectAppHint(rawUserPrompt, activeProcessName);
+                        if (!string.IsNullOrWhiteSpace(distillApp))
+                        {
+                            var distilled = AppMemoryDistiller.DistillAndSave(
+                                _memory,
+                                distillApp,
+                                snap.DetectedVersion,
+                                rawUserPrompt,
+                                snap.Entries,
+                                isSensitiveMode: inSensitive);
+                            if (distilled.SectionsUpdated > 0)
+                            {
+                                _audit?.Log("memory_auto_distilled", new System.Text.Json.Nodes.JsonObject
+                                {
+                                    ["app"] = distilled.AppName,
+                                    ["sections"] = distilled.SectionsUpdated
+                                });
+                            }
+                        }
+                    }
+                    catch (Exception ex)
+                    {
+                        DiagnosticErrorLogger.Shared.Log("AppMemoryDistiller.PostTurn", ex);
+                    }
+                }
+
                 try
                 {
                     var fetchSw = Stopwatch.StartNew();

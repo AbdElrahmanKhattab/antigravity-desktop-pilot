@@ -1,5 +1,6 @@
 using System.Text;
 using System.Text.RegularExpressions;
+using DesktopPilot.Core.Safety;
 
 namespace DesktopPilot.Core.Memory;
 
@@ -11,13 +12,21 @@ public enum MemoryProvenance
     Stale
 }
 
+public enum AppMemoryCategory
+{
+    UiMap,
+    Playbooks,
+    Gotchas
+}
+
 public sealed record AppMemorySection(
     string WorkflowName,
     MemoryProvenance Provenance,
     string AppVersion,
     string LastVerifiedDate,
     string? SourceUrl,
-    string Body);
+    string Body,
+    AppMemoryCategory Category = AppMemoryCategory.Playbooks);
 
 public sealed class AppMemoryStore
 {
@@ -33,6 +42,50 @@ public sealed class AppMemoryStore
         RegexOptions.Compiled,
         RegexTimeout);
 
+    private static readonly (string Keyword, string AppKey)[] MultilingualAliases =
+    [
+        ("microsoft store", "msstore"),
+        ("google.com", "chrome"),
+        ("كاب كات", "capcut"),
+        ("في اس كود", "code"),
+        ("vs code", "code"),
+        ("vscode", "code"),
+        ("fl studio", "fl64"),
+        ("إف إل", "fl64"),
+        ("chrome", "chrome"),
+        ("كروم", "chrome"),
+        ("brave", "brave"),
+        ("بريف", "brave"),
+        ("edge", "edge"),
+        ("msedge", "edge"),
+        ("ايدج", "edge"),
+        ("notepad", "notepad"),
+        ("نوتباد", "notepad"),
+        ("مفكرة", "notepad"),
+        ("store", "msstore"),
+        ("ستور", "msstore"),
+        ("المتجر", "msstore"),
+        ("settings", "settings"),
+        ("اعدادات", "settings"),
+        ("إعدادات", "settings"),
+        ("capcut", "capcut"),
+        ("blender", "blender"),
+        ("بلندر", "blender"),
+        ("figma", "figma"),
+        ("فيجما", "figma"),
+        ("photoshop", "photoshop"),
+        ("فوتوشوب", "photoshop"),
+        ("obs", "obs64")
+    ];
+
+    private static readonly HashSet<string> IgnoredActiveProcesses = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "desktoppilot", "desktoppilotapp", "desktoppilotbridge",
+        "explorer", "shellexperiencehost", "startmenuexperiencehost",
+        "searchhost", "searchapp", "textinputhost", "applicationframehost",
+        "lockapp", "dwm", "csrss", "winlogon", "taskhostw"
+    };
+
     private readonly string _rootDir;
 
     public string RootDirectory => _rootDir;
@@ -46,17 +99,74 @@ public sealed class AppMemoryStore
         Directory.CreateDirectory(_rootDir);
     }
 
-    public string? DetectAppHint(string prompt)
+    public static bool ContainsSecret(string? text) =>
+        !string.IsNullOrWhiteSpace(text) && SecretPattern.IsMatch(text);
+
+    public static string? NormalizeAppKey(string? rawProcessOrApp)
     {
-        if (string.IsNullOrWhiteSpace(prompt)) return null;
-        var p = prompt.ToLowerInvariant();
-        if (p.Contains("chrome") || p.Contains("كروم") || p.Contains("google.com")) return "chrome";
-        if (p.Contains("brave") || p.Contains("بريف")) return "brave";
-        if (p.Contains("edge") || p.Contains("ايدج")) return "edge";
-        if (p.Contains("notepad") || p.Contains("نوتباد") || p.Contains("مفكرة")) return "notepad";
-        if (p.Contains("microsoft store") || p.Contains("store") || p.Contains("ستور") || p.Contains("المتجر")) return "msstore";
-        if (p.Contains("settings") || p.Contains("اعدادات") || p.Contains("إعدادات")) return "settings";
-        if (p.Contains("capcut") || p.Contains("كاب كات")) return "capcut";
+        if (string.IsNullOrWhiteSpace(rawProcessOrApp)) return null;
+        var trimmed = rawProcessOrApp.Trim();
+        if (trimmed.StartsWith("process:", StringComparison.OrdinalIgnoreCase))
+            trimmed = trimmed["process:".Length..].Trim();
+
+        var name = Path.GetFileNameWithoutExtension(trimmed);
+        if (string.IsNullOrWhiteSpace(name)) return null;
+        var safe = SanitizeName(name).ToLowerInvariant();
+        if (string.IsNullOrWhiteSpace(safe)) return null;
+
+        return safe switch
+        {
+            "msedge" => "edge",
+            "winstore" or "winstoreapp" => "msstore",
+            "systemsettings" => "settings",
+            _ => safe
+        };
+    }
+
+    /// <summary>
+    /// Dynamic dual detection:
+    /// 1) Dynamically matches prompt against all folders in app-memory/ plus multilingual aliases.
+    /// 2) Falls back to the active external foreground window process name (e.g. blender, fl64, brave)
+    ///    when the user didn't explicitly name another app.
+    /// </summary>
+    public string? DetectAppHint(string prompt, string? activeProcessName = null)
+    {
+        if (!string.IsNullOrWhiteSpace(prompt))
+        {
+            var p = prompt.ToLowerInvariant();
+
+            // 1a. Dynamic scan of actual folders in _rootDir (longest names first)
+            foreach (var appFolder in ListApps().OrderByDescending(a => a.Length))
+            {
+                if (appFolder.Length < 2) continue;
+                bool matched = appFolder.Length <= 4
+                    ? Regex.IsMatch(p, $@"(?<![a-z0-9_]){Regex.Escape(appFolder)}(?![a-z0-9_])", RegexOptions.IgnoreCase, RegexTimeout)
+                    : p.Contains(appFolder, StringComparison.Ordinal);
+                if (matched)
+                    return appFolder;
+            }
+
+            // 1b. Multilingual Arabic/English aliases
+            foreach (var (keyword, appKey) in MultilingualAliases)
+            {
+                bool matched = keyword.Length <= 4 && keyword.All(char.IsAsciiLetterOrDigit)
+                    ? Regex.IsMatch(p, $@"(?<![a-z0-9_]){Regex.Escape(keyword)}(?![a-z0-9_])", RegexOptions.IgnoreCase, RegexTimeout)
+                    : p.Contains(keyword, StringComparison.Ordinal);
+                if (matched)
+                    return appKey;
+            }
+        }
+
+        // 2. Active external foreground process fallback (never DesktopPilot itself, shell hosts, or sensitive apps)
+        var activeKey = NormalizeAppKey(activeProcessName);
+        if (!string.IsNullOrWhiteSpace(activeKey) &&
+            !IgnoredActiveProcesses.Contains(activeKey) &&
+            !SafetyPolicy.IsSensitiveWindow(activeProcessName, activeProcessName) &&
+            !SafetyPolicy.IsSensitiveWindow(activeKey, activeKey))
+        {
+            return activeKey;
+        }
+
         return null;
     }
 
@@ -189,21 +299,51 @@ public sealed class AppMemoryStore
             .Select(t => t.ToLowerInvariant())
             .ToHashSet();
 
-        var ranked = sections
+        bool mentionsObstacle = query.Contains("error", StringComparison.OrdinalIgnoreCase) ||
+                                query.Contains("fix", StringComparison.OrdinalIgnoreCase) ||
+                                query.Contains("missing", StringComparison.OrdinalIgnoreCase) ||
+                                query.Contains("add-on", StringComparison.OrdinalIgnoreCase) ||
+                                query.Contains("addon", StringComparison.OrdinalIgnoreCase) ||
+                                query.Contains("مشكلة", StringComparison.Ordinal) ||
+                                query.Contains("ناقص", StringComparison.Ordinal);
+
+        var scored = sections
             .Select(s =>
             {
                 var hay = $"{s.WorkflowName} {s.Body}".ToLowerInvariant();
-                int score = terms.Count(t => hay.Contains(t, StringComparison.Ordinal));
-                if (s.Provenance == MemoryProvenance.VerifiedPc) score += 1;
-                if (s.Provenance == MemoryProvenance.Stale) score -= 1;
-                return (Section: s, Score: score);
+                int termHits = terms.Count(t => hay.Contains(t, StringComparison.Ordinal));
+                int score = termHits * 2;
+                if (s.Provenance == MemoryProvenance.VerifiedPc) score += 2;
+                if (s.Provenance == MemoryProvenance.Stale) score -= 2;
+                if (s.Category == AppMemoryCategory.UiMap) score += 2;
+                if (mentionsObstacle && s.Category == AppMemoryCategory.Gotchas) score += 3;
+                return (Section: s, TermHits: termHits, Score: score);
             })
+            .ToList();
+
+        bool anyTermMatch = scored.Any(x => x.TermHits > 0);
+        var selected = new List<AppMemorySection>();
+
+        // Always prioritize at most 1 UI Map (gives UIA-vs-Canvas & verified shortcuts immediately)
+        var uiMap = scored
+            .Where(x => x.Section.Category == AppMemoryCategory.UiMap)
+            .OrderByDescending(x => x.Score)
+            .FirstOrDefault();
+        if (uiMap.Section is not null)
+            selected.Add(uiMap.Section);
+
+        // Plus top 2 matching Playbooks / Gotchas (excluding zero-hit Inferred noise when a strong term match exists)
+        var others = scored
+            .Where(x => x.Section.Category != AppMemoryCategory.UiMap)
+            .Where(x => !anyTermMatch || x.TermHits > 0 || x.Section.Provenance != MemoryProvenance.Inferred)
             .OrderByDescending(x => x.Score)
             .Take(2)
             .Select(x => x.Section);
 
+        selected.AddRange(others);
+
         var sb = new StringBuilder();
-        foreach (var sec in ranked)
+        foreach (var sec in selected)
         {
             var block = FormatSectionForPresentation(sec);
             if (sb.Length + block.Length > maxChars) break;
@@ -266,6 +406,8 @@ public sealed class AppMemoryStore
         bool isEncodedV2 = lines.Any(l => string.Equals(l.Trim(), EncodedFormatMarker, StringComparison.OrdinalIgnoreCase));
         string? wf = null;
         var prov = MemoryProvenance.Inferred;
+        var cat = AppMemoryCategory.Playbooks;
+        bool explicitCat = false;
         string ver = "unknown";
         string date = "";
         string? src = null;
@@ -277,8 +419,10 @@ public sealed class AppMemoryStore
         {
             if (wf is not null)
             {
-                result.Add(new AppMemorySection(wf, prov, ver, date, src, body.ToString().Trim()));
+                var finalCat = explicitCat ? cat : InferCategoryFromWorkflowName(wf);
+                result.Add(new AppMemorySection(wf, prov, ver, date, src, body.ToString().Trim(), finalCat));
                 wf = null;
+                explicitCat = false;
                 body.Clear();
             }
         }
@@ -291,9 +435,16 @@ public sealed class AppMemoryStore
                 var end = line.IndexOf(']');
                 wf = end > 13 ? line[13..end].Trim() : line[13..].Trim();
                 prov = MemoryProvenance.Inferred;
+                cat = AppMemoryCategory.Playbooks;
+                explicitCat = false;
                 ver = "unknown";
                 date = "";
                 src = null;
+            }
+            else if (wf is not null && line.StartsWith("Category:", StringComparison.OrdinalIgnoreCase))
+            {
+                cat = ParseCategoryLabel(line["Category:".Length..].Trim());
+                explicitCat = true;
             }
             else if (wf is not null && line.StartsWith("Provenance:", StringComparison.OrdinalIgnoreCase))
             {
@@ -375,7 +526,10 @@ public sealed class AppMemoryStore
         var meta = string.IsNullOrWhiteSpace(s.SourceUrl)
             ? $"[{tag} | {encVer} | {encDate}]"
             : $"[{tag} | {encVer} | {encDate} | {EscapeMetadataField(s.SourceUrl)}]";
-        return $"## [Workflow: {s.WorkflowName}]\nProvenance: {meta}\n{s.Body}";
+        var catLine = s.Category == AppMemoryCategory.Playbooks
+            ? ""
+            : $"Category: {FormatCategoryLabel(s.Category)}\n";
+        return $"## [Workflow: {s.WorkflowName}]\n{catLine}Provenance: {meta}\n{s.Body}";
     }
 
     private static string FormatSectionForPresentation(AppMemorySection s)
@@ -384,7 +538,35 @@ public sealed class AppMemoryStore
         var meta = string.IsNullOrWhiteSpace(s.SourceUrl)
             ? $"[{tag} | {s.AppVersion} | {s.LastVerifiedDate}]"
             : $"[{tag} | {s.AppVersion} | {s.LastVerifiedDate} | {s.SourceUrl}]";
-        return $"## [Workflow: {s.WorkflowName}]\nProvenance: {meta}\n{s.Body}";
+        var catLine = s.Category == AppMemoryCategory.Playbooks
+            ? ""
+            : $"Category: {FormatCategoryLabel(s.Category)}\n";
+        return $"## [Workflow: {s.WorkflowName}]\n{catLine}Provenance: {meta}\n{s.Body}";
+    }
+
+    private static string FormatCategoryLabel(AppMemoryCategory category) => category switch
+    {
+        AppMemoryCategory.UiMap => "UI Map",
+        AppMemoryCategory.Gotchas => "Gotchas",
+        _ => "Playbooks"
+    };
+
+    private static AppMemoryCategory ParseCategoryLabel(string raw) =>
+        raw.Trim().ToLowerInvariant() switch
+        {
+            "ui map" or "uimap" or "ui_map" => AppMemoryCategory.UiMap,
+            "gotchas" or "gotcha" => AppMemoryCategory.Gotchas,
+            _ => AppMemoryCategory.Playbooks
+        };
+
+    private static AppMemoryCategory InferCategoryFromWorkflowName(string workflowName)
+    {
+        var lower = workflowName.Trim().ToLowerInvariant();
+        if (lower.StartsWith("ui map", StringComparison.Ordinal) || lower.Contains("shortcuts", StringComparison.Ordinal))
+            return AppMemoryCategory.UiMap;
+        if (lower.StartsWith("gotcha", StringComparison.Ordinal))
+            return AppMemoryCategory.Gotchas;
+        return AppMemoryCategory.Playbooks;
     }
 
     private static string FormatProvenanceTag(MemoryProvenance provenance) => provenance switch
