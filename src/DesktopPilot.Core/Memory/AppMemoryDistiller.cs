@@ -131,7 +131,7 @@ public static class AppMemoryDistiller
             uiMapSb.AppendLine("- Surface: UIA-friendly — prefer `look(show=\"elements\")` before escalating to vision.");
 
         if (usedMouseBurst)
-            uiMapSb.AppendLine("- Fast Input: Supports `act(pace=\"burst\", pace_ms=20, foreground=true)` for rapid coordinate click/drag sequences.");
+            uiMapSb.AppendLine("- Fast Input: Supports `act(pace=\"burst\", foreground=true)` for rapid coordinate click/drag/scroll/wait/wait_change sequences.");
 
         if (mergedShortcuts.Count > 0)
             uiMapSb.AppendLine($"- Verified shortcuts: {string.Join(", ", mergedShortcuts.Select(s => $"`{s}`"))}");
@@ -150,19 +150,27 @@ public static class AppMemoryDistiller
             updatedWorkflows.Add("UI Map");
         }
 
-        // 2. Distill Playbook when >= 2 verified action steps succeeded
-        var verifiedSteps = meaningful
+        // 2. Distill Playbook when >= 2 verified action steps succeeded AND flow carries real signal (not just raw repeated click/drag noise)
+        var rawSteps = meaningful
             .Where(t => t.Succeeded && t.ActionSteps.Count > 0)
             .SelectMany(t => t.ActionSteps)
             .Select(s => SanitizeSnippet(s, redactor, redactOpts))
             .Where(s => !string.IsNullOrWhiteSpace(s) && !AppMemoryStore.ContainsSecret(s))
-            .Take(MaxStepsInPlaybook)
             .ToList();
 
-        if (verifiedSteps.Count >= 2)
+        var collapsedSteps = CollapseRepeatedSteps(rawSteps).Take(MaxStepsInPlaybook).ToList();
+        bool hasMeaningfulPlaybookSignal =
+            collapsedSteps.Count >= 2 ||
+            collapsedSteps.Any(s =>
+                s.StartsWith("key ", StringComparison.OrdinalIgnoreCase) ||
+                s.StartsWith("launch ", StringComparison.OrdinalIgnoreCase) ||
+                s.StartsWith("mouse_burst", StringComparison.OrdinalIgnoreCase) ||
+                s.Contains('"', StringComparison.Ordinal));
+
+        if (rawSteps.Count >= 2 && hasMeaningfulPlaybookSignal)
         {
             var title = BuildPlaybookTitle(userPrompt, redactor, redactOpts);
-            var playbookBody = $"Verified flow: {string.Join(" -> ", verifiedSteps)}.";
+            var playbookBody = $"Verified flow: {string.Join(" -> ", collapsedSteps)}.";
             if (playbookBody.Length <= 500 && !AppMemoryStore.ContainsSecret(playbookBody))
             {
                 store.SaveSection(safeApp, new AppMemorySection(
@@ -250,13 +258,41 @@ public static class AppMemoryDistiller
         return $"Playbook: {clean}";
     }
 
+    private static List<string> CollapseRepeatedSteps(IReadOnlyList<string> steps)
+    {
+        var result = new List<string>();
+        int i = 0;
+        while (i < steps.Count)
+        {
+            var cur = steps[i];
+            int count = 1;
+            while (i + count < steps.Count && string.Equals(steps[i + count], cur, StringComparison.OrdinalIgnoreCase))
+                count++;
+            result.Add(count > 1 ? $"{cur} ×{count}" : cur);
+            i += count;
+        }
+        return result;
+    }
+
     private static string FormatGotchaBullet(string rawError, RedactionEngine redactor, RedactionOptions opts)
     {
         var lower = rawError.ToLowerInvariant();
+
+        // Filter out transient stale-observation and LLM schema/syntax errors — never pollute long-term app Gotchas
+        if (lower.Contains("unsupported native action") ||
+            lower.Contains("empty key sequence") ||
+            lower.Contains("interface structure changed in the observed target") ||
+            lower == "tool_error")
+            return string.Empty;
+
         if (lower.Contains("handoff") || lower.Contains("without the mouse") || lower.Contains("bringing the browser in front"))
             return "Requires `foreground=true` for direct mouse/keyboard interaction on this surface.";
         if (lower.Contains("focus_lost"))
             return "Mouse/key burst stopped due to focus change — re-verify foreground window before retrying.";
+        if (lower.Contains("user_mouse_moved"))
+            return "Mouse burst yielded to user mouse movement — confirm before resuming.";
+        if (lower.Contains("wait_change_timeout"))
+            return "Local `wait_change` pixel trigger timed out — re-verify target pixel coordinates or color condition.";
         if (lower.Contains("occluded"))
             return "Controls can be occluded after scrolling — scroll cleanly into view and re-run `look` before clicking.";
         if (lower.Contains("stall"))

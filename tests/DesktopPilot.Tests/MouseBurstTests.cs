@@ -651,10 +651,294 @@ public sealed class MouseBurstTests
     }
 
     [Fact]
+    public void PixelColorMatcher_Matches_Named_Hex_And_ColorDiff()
+    {
+        // Human Benchmark green (#4BDB6A)
+        Assert.True(PixelColorMatcher.MatchesExpectColor(0x4B, 0xDB, 0x6A, "green"));
+        Assert.True(PixelColorMatcher.MatchesExpectColor(0x4B, 0xDB, 0x6A, "#4BDB6A"));
+        Assert.False(PixelColorMatcher.MatchesExpectColor(0x4B, 0xDB, 0x6A, "red"));
+
+        // Human Benchmark red (#CE2636)
+        Assert.True(PixelColorMatcher.MatchesExpectColor(0xCE, 0x26, 0x36, "red"));
+        Assert.False(PixelColorMatcher.MatchesExpectColor(0xCE, 0x26, 0x36, "green"));
+
+        // Color diff
+        Assert.True(PixelColorMatcher.ExceedsColorDiff(0xCE, 0x26, 0x36, 0x4B, 0xDB, 0x6A, threshold: 28));
+        Assert.False(PixelColorMatcher.ExceedsColorDiff(100, 100, 100, 105, 103, 98, threshold: 28));
+    }
+
+    [Fact]
+    public async Task Act_PaceBurst_Supports_Wait_And_AutoRoutes_WaitChange_Pixel_Triggers()
+    {
+        var tempDir = Path.Combine(Path.GetTempPath(), $"dp-mbwc-{Guid.NewGuid():N}");
+        try
+        {
+            var backend = new RecordingBackend();
+            var injector = new FakeMouseBurstInjector();
+            await using var server = new McpBridgeServer(
+                backend,
+                new SafetyPolicy { AllowForeground = true },
+                new AuditLogger(tempDir),
+                mouseBurstInjector: injector);
+
+            // 1. Chimp-Test sequence: clicks + wait(ms=250) + Continue click -> ALL in 1 local burst!
+            await server.ProcessJsonRpcAsync(new JsonObject
+            {
+                ["jsonrpc"] = "2.0",
+                ["id"] = 20,
+                ["method"] = "tools/call",
+                ["params"] = new JsonObject
+                {
+                    ["name"] = "act",
+                    ["arguments"] = new JsonObject
+                    {
+                        ["window"] = 888,
+                        ["foreground"] = true,
+                        ["pace"] = "burst",
+                        ["pace_ms"] = 25,
+                        ["then"] = "none",
+                        ["steps"] = new JsonArray(
+                            new JsonObject { ["kind"] = "click", ["target"] = "728,343" },
+                            new JsonObject { ["kind"] = "click", ["target"] = "908,343" },
+                            new JsonObject { ["kind"] = "wait", ["ms"] = 250 },
+                            new JsonObject { ["kind"] = "click", ["target"] = "952,572" })
+                    }
+                }
+            }, CancellationToken.None);
+
+            Assert.Equal(1, injector.CallCount);
+            Assert.Empty(backend.Calls);
+            Assert.Equal(4, injector.LastSteps.Count);
+            Assert.Equal(MouseBurstKind.Wait, injector.LastSteps[2].Kind);
+            Assert.Equal(250, injector.LastSteps[2].DurationMs);
+
+            // 2. Reaction-Time trigger: wait_change auto-routes into burst even when pace wasn't explicitly set!
+            await server.ProcessJsonRpcAsync(new JsonObject
+            {
+                ["jsonrpc"] = "2.0",
+                ["id"] = 21,
+                ["method"] = "tools/call",
+                ["params"] = new JsonObject
+                {
+                    ["name"] = "act",
+                    ["arguments"] = new JsonObject
+                    {
+                        ["window"] = 888,
+                        ["foreground"] = true,
+                        ["then"] = "none",
+                        ["steps"] = new JsonArray(
+                            new JsonObject { ["kind"] = "click", ["target"] = "500,400" },
+                            new JsonObject { ["kind"] = "wait_change", ["target"] = "500,400", ["expect_color"] = "green", ["timeout_ms"] = 8000 },
+                            new JsonObject { ["kind"] = "click", ["target"] = "500,400" })
+                    }
+                }
+            }, CancellationToken.None);
+
+            Assert.Equal(2, injector.CallCount);
+            Assert.Equal(3, injector.LastSteps.Count);
+            Assert.Equal(MouseBurstKind.WaitChange, injector.LastSteps[1].Kind);
+            Assert.Equal(500, injector.LastSteps[1].ScreenX);
+            Assert.Equal(400, injector.LastSteps[1].ScreenY);
+            Assert.Equal("green", injector.LastSteps[1].ExpectColor);
+            Assert.Equal(8000, injector.LastSteps[1].TimeoutMs);
+        }
+        finally
+        {
+            if (Directory.Exists(tempDir)) Directory.Delete(tempDir, true);
+        }
+    }
+
+    [Fact]
+    public async Task NormalizeActArguments_Fixes_DragTarget_MouseDownChain_PluralKeys_Hotkey_And_NormalWaitMs()
+    {
+        var tempDir = Path.Combine(Path.GetTempPath(), $"dp-mbnorm-{Guid.NewGuid():N}");
+        try
+        {
+            var backend = new RecordingBackend();
+            var injector = new FakeMouseBurstInjector();
+            await using var server = new McpBridgeServer(
+                backend,
+                new SafetyPolicy { AllowForeground = true },
+                new AuditLogger(tempDir),
+                mouseBurstInjector: injector)
+            {
+                ConsecutiveClickDelayMs = 5
+            };
+
+            // 1. Paint drag with target/to strings + pace="burst" -> normalized to from/to objects and runs in Win32 burst!
+            await server.ProcessJsonRpcAsync(new JsonObject
+            {
+                ["jsonrpc"] = "2.0",
+                ["id"] = 30,
+                ["method"] = "tools/call",
+                ["params"] = new JsonObject
+                {
+                    ["name"] = "act",
+                    ["arguments"] = new JsonObject
+                    {
+                        ["window"] = 888,
+                        ["foreground"] = true,
+                        ["pace"] = "burst",
+                        ["then"] = "none",
+                        ["steps"] = new JsonArray(
+                            new JsonObject { ["kind"] = "drag", ["target"] = "860,450", ["to"] = "1060,450" },
+                            new JsonObject { ["kind"] = "mouse_down", ["target"] = "1060,450" },
+                            new JsonObject { ["kind"] = "mouse_move", ["target"] = "1060,650" },
+                            new JsonObject { ["kind"] = "mouse_up", ["target"] = "860,650" })
+                    }
+                }
+            }, CancellationToken.None);
+
+            Assert.Equal(1, injector.CallCount);
+            Assert.Equal(3, injector.LastSteps.Count);
+            Assert.Equal(new MouseBurstStep(MouseBurstKind.Drag, 860, 450, 1060, 450), injector.LastSteps[0]);
+            Assert.Equal(new MouseBurstStep(MouseBurstKind.Drag, 1060, 450, 1060, 650), injector.LastSteps[1]);
+            Assert.Equal(new MouseBurstStep(MouseBurstKind.Drag, 1060, 650, 860, 650), injector.LastSteps[2]);
+
+            // 2. Plural "keys", "hotkey", and "Return" normalized cleanly before forwarding to Nexus
+            await server.ProcessJsonRpcAsync(new JsonObject
+            {
+                ["jsonrpc"] = "2.0",
+                ["id"] = 31,
+                ["method"] = "tools/call",
+                ["params"] = new JsonObject
+                {
+                    ["name"] = "act",
+                    ["arguments"] = new JsonObject
+                    {
+                        ["window"] = 888,
+                        ["steps"] = new JsonArray(
+                            new JsonObject { ["kind"] = "key", ["keys"] = "ctrl+l" },
+                            new JsonObject { ["kind"] = "hotkey", ["hotkey"] = "ctrl+tab" },
+                            new JsonObject { ["kind"] = "key", ["keys"] = "Return" })
+                    }
+                }
+            }, CancellationToken.None);
+
+            Assert.Single(backend.Calls);
+            var keySteps = backend.Calls[0].Params["arguments"]!["steps"]!.AsArray();
+            Assert.Equal("key", keySteps[0]!["kind"]!.GetValue<string>());
+            Assert.Equal("ctrl+l", keySteps[0]!["key"]!.GetValue<string>());
+            Assert.Null(keySteps[0]!["keys"]);
+            Assert.Equal("key", keySteps[1]!["kind"]!.GetValue<string>());
+            Assert.Equal("ctrl+tab", keySteps[1]!["key"]!.GetValue<string>());
+            Assert.Null(keySteps[1]!["hotkey"]);
+            Assert.Equal("enter", keySteps[2]!["key"]!.GetValue<string>());
+
+            // 3. Normal mode wait(ms) runs locally and never forwards invalid ms property to Nexus
+            backend.Calls.Clear();
+            await server.ProcessJsonRpcAsync(new JsonObject
+            {
+                ["jsonrpc"] = "2.0",
+                ["id"] = 32,
+                ["method"] = "tools/call",
+                ["params"] = new JsonObject
+                {
+                    ["name"] = "act",
+                    ["arguments"] = new JsonObject
+                    {
+                        ["window"] = 888,
+                        ["steps"] = new JsonArray(
+                            new JsonObject { ["kind"] = "click", ["target"] = "[1]" },
+                            new JsonObject { ["kind"] = "wait", ["ms"] = 20 },
+                            new JsonObject { ["kind"] = "click", ["target"] = "[2]" })
+                    }
+                }
+            }, CancellationToken.None);
+
+            Assert.Equal(2, backend.Calls.Count);
+            Assert.Single(backend.Calls[0].Params["arguments"]!["steps"]!.AsArray());
+            Assert.Single(backend.Calls[1].Params["arguments"]!["steps"]!.AsArray());
+        }
+        finally
+        {
+            if (Directory.Exists(tempDir)) Directory.Delete(tempDir, true);
+        }
+    }
+
+    [Fact]
+    public async Task WaitChange_Is_Blocked_In_SensitiveSession_And_Without_Foreground()
+    {
+        var tempDir = Path.Combine(Path.GetTempPath(), $"dp-wcsec-{Guid.NewGuid():N}");
+        try
+        {
+            var backend = new RecordingBackend();
+            var injector = new FakeMouseBurstInjector();
+            var sensitive = new SensitiveSessionState();
+            sensitive.Start(new SensitiveScope
+            {
+                Hwnd = 888,
+                Rect = new ScopeRect(0, 0, 1200, 900),
+                InitialWindowRect = new ScopeRect(0, 0, 1920, 1080),
+                AllowImages = false,
+                RedactionOptions = new RedactionOptions()
+            });
+
+            await using var server = new McpBridgeServer(
+                backend,
+                new SafetyPolicy { AllowForeground = true },
+                new AuditLogger(tempDir),
+                sensitiveState: sensitive,
+                mouseBurstInjector: injector);
+
+            var sensResp = await server.ProcessJsonRpcAsync(new JsonObject
+            {
+                ["jsonrpc"] = "2.0",
+                ["id"] = 33,
+                ["method"] = "tools/call",
+                ["params"] = new JsonObject
+                {
+                    ["name"] = "act",
+                    ["arguments"] = new JsonObject
+                    {
+                        ["window"] = 888,
+                        ["foreground"] = true,
+                        ["steps"] = new JsonArray(
+                            new JsonObject { ["kind"] = "wait_change", ["target"] = "500,400", ["expect_color"] = "green" })
+                    }
+                }
+            }, CancellationToken.None);
+
+            Assert.Equal(0, injector.CallCount);
+            Assert.Empty(backend.Calls);
+            Assert.Contains("Sensitive Session", sensResp!["error"]!["message"]!.GetValue<string>());
+
+            // End Sensitive Session; missing foreground=true must also return a clear error instead of forwarding to Nexus
+            sensitive.End();
+            var noFgResp = await server.ProcessJsonRpcAsync(new JsonObject
+            {
+                ["jsonrpc"] = "2.0",
+                ["id"] = 34,
+                ["method"] = "tools/call",
+                ["params"] = new JsonObject
+                {
+                    ["name"] = "act",
+                    ["arguments"] = new JsonObject
+                    {
+                        ["window"] = 888,
+                        ["steps"] = new JsonArray(
+                            new JsonObject { ["kind"] = "wait_change", ["target"] = "500,400", ["expect_color"] = "green" })
+                    }
+                }
+            }, CancellationToken.None);
+
+            Assert.Equal(0, injector.CallCount);
+            Assert.Empty(backend.Calls);
+            Assert.Contains("foreground=true", noFgResp!["error"]!["message"]!.GetValue<string>());
+        }
+        finally
+        {
+            if (Directory.Exists(tempDir)) Directory.Delete(tempDir, true);
+        }
+    }
+
+    [Fact]
     public void OperationalRules_Include_Burst_Pacing_And_Obstacle_Recovery_Guidance()
     {
         Assert.Contains("pace=\"burst\"", AcpSessionClient.OperationalRules);
+        Assert.Contains("wait_change", AcpSessionClient.OperationalRules);
         Assert.Contains("Smart Stop", AcpSessionClient.OperationalRules);
         Assert.Contains("uninstalled Blender add-on", AcpSessionClient.OperationalRules);
+        Assert.Contains("CANVAS & DRAWING APPS", AcpSessionClient.OperationalRules);
     }
 }

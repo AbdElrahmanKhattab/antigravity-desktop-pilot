@@ -303,6 +303,126 @@ public sealed class LivingMemoryTests : IDisposable
         Assert.Null(sensApp);
     }
 
+    [Fact]
+    public void NormalizeAppKey_Maps_Uwp_Msix_Apps_Without_Truncating_To_Microsoft()
+    {
+        Assert.Equal("mspaint", AppMemoryStore.NormalizeAppKey("Microsoft.Paint"));
+        Assert.Equal("mspaint", AppMemoryStore.NormalizeAppKey("Microsoft.Paint_11.2609.441.0_x64__8wekyb3d8bbwe"));
+        Assert.Equal("notepad", AppMemoryStore.NormalizeAppKey("Microsoft.WindowsNotepad"));
+        Assert.Equal("calc", AppMemoryStore.NormalizeAppKey("Microsoft.WindowsCalculator"));
+        Assert.Equal("snippingtool", AppMemoryStore.NormalizeAppKey("Microsoft.ScreenSketch"));
+        Assert.Equal("somefuturetool", AppMemoryStore.NormalizeAppKey("Microsoft.SomeFutureTool"));
+
+        var store = new AppMemoryStore(_tempDir);
+        Assert.Equal("mspaint", store.DetectAppHint("In Paint, draw a square"));
+    }
+
+    [Fact]
+    public async Task McpBridgeServer_Caches_And_Resolves_AppName_By_Hwnd_Across_Turns()
+    {
+        var auditDir = Path.Combine(_tempDir, "audit-hwnd");
+        var store = new AppMemoryStore(Path.Combine(_tempDir, "mem-hwnd"));
+
+        await using var bridge = new McpBridgeServer(new TraceBackend(), new SafetyPolicy(), new AuditLogger(auditDir), store)
+        {
+            WindowProcessNameResolver = hwnd => hwnd == 9999 ? "Microsoft.Paint" : null
+        };
+
+        // Turn 1: look on 4242 -> caches 4242 -> "blender"
+        await bridge.ProcessJsonRpcAsync(new JsonObject
+        {
+            ["jsonrpc"] = "2.0",
+            ["id"] = 1,
+            ["method"] = "tools/call",
+            ["params"] = new JsonObject
+            {
+                ["name"] = "look",
+                ["arguments"] = new JsonObject { ["window"] = 4242, ["show"] = "elements" }
+            }
+        }, CancellationToken.None);
+
+        // Turn 2: ResetTurnState() clears _lastTurnAppName, act(window=4242) without look STILL resolves "blender"
+        bridge.ResetTurnState();
+        await bridge.ProcessJsonRpcAsync(new JsonObject
+        {
+            ["jsonrpc"] = "2.0",
+            ["id"] = 2,
+            ["method"] = "tools/call",
+            ["params"] = new JsonObject
+            {
+                ["name"] = "act",
+                ["arguments"] = new JsonObject
+                {
+                    ["window"] = 4242,
+                    ["steps"] = new JsonArray(new JsonObject { ["kind"] = "key", ["key"] = "ctrl+s" })
+                }
+            }
+        }, CancellationToken.None);
+
+        var (_, appFromCache, _) = bridge.TakeTurnTraceSnapshot();
+        Assert.Equal("blender", appFromCache);
+
+        // Turn 3: act on unseen hwnd 9999 -> resolves directly via WindowProcessNameResolver ("mspaint")
+        bridge.ResetTurnState();
+        await bridge.ProcessJsonRpcAsync(new JsonObject
+        {
+            ["jsonrpc"] = "2.0",
+            ["id"] = 3,
+            ["method"] = "tools/call",
+            ["params"] = new JsonObject
+            {
+                ["name"] = "act",
+                ["arguments"] = new JsonObject
+                {
+                    ["window"] = 9999,
+                    ["steps"] = new JsonArray(new JsonObject { ["kind"] = "key", ["key"] = "ctrl+z" })
+                }
+            }
+        }, CancellationToken.None);
+
+        var (_, appFromResolver, _) = bridge.TakeTurnTraceSnapshot();
+        Assert.Equal("mspaint", appFromResolver);
+    }
+
+    [Fact]
+    public void AppMemoryDistiller_Collapses_Repeated_Steps_Skips_Noisy_Playbooks_And_Filters_Transient_Gotchas()
+    {
+        var store = new AppMemoryStore(_tempDir);
+
+        // Pure repeated generic clicks + transient syntax errors -> UI Map saved, noisy Playbook & transient Gotchas suppressed
+        var noisyTrace = new List<TurnToolTraceEntry>
+        {
+            new("act", "brave", "159.1", true, false, false, [], ["click", "click", "click", "click", "click", "click"]),
+            new("act", "brave", "159.1", false, false, false, [], [], ErrorOrGotcha: "Unsupported native action hotkey: kind is one of..."),
+            new("act", "brave", "159.1", false, false, false, [], [], ErrorOrGotcha: "Empty key sequence; nothing sent"),
+            new("act", "brave", "159.1", false, false, false, [], [], ErrorOrGotcha: "Interface structure changed in the observed target/context; observe again before input.")
+        };
+
+        var noisyRes = AppMemoryDistiller.DistillAndSave(store, "brave", "159.1", "click stuff", noisyTrace, isSensitiveMode: false);
+        Assert.Equal(1, noisyRes.SectionsUpdated);
+        var braveSections = store.GetSections("brave");
+        Assert.Single(braveSections);
+        Assert.Equal(AppMemoryCategory.UiMap, braveSections[0].Category);
+
+        // Meaningful mixed flow collapses repeated drags into "drag ×4 -> key ctrl+z" and preserves real Gotchas
+        var goodTrace = new List<TurnToolTraceEntry>
+        {
+            new("act", "mspaint", "11.26", true, false, true, ["ctrl+z"], ["drag", "drag", "drag", "drag", "key ctrl+z"]),
+            new("act", "mspaint", "11.26", false, false, true, [], [], ErrorOrGotcha: "user_mouse_moved")
+        };
+
+        var goodRes = AppMemoryDistiller.DistillAndSave(store, "Microsoft.Paint", "11.26", "Draw square and undo", goodTrace, isSensitiveMode: false);
+        Assert.Equal("mspaint", goodRes.AppName);
+        Assert.Equal(3, goodRes.SectionsUpdated);
+
+        var paintSections = store.GetSections("mspaint");
+        var playbook = Assert.Single(paintSections, s => s.Category == AppMemoryCategory.Playbooks);
+        Assert.Contains("drag ×4 -> key ctrl+z", playbook.Body);
+
+        var gotcha = Assert.Single(paintSections, s => s.Category == AppMemoryCategory.Gotchas);
+        Assert.Contains("yielded to user mouse movement", gotcha.Body);
+    }
+
     public void Dispose()
     {
         if (Directory.Exists(_tempDir)) Directory.Delete(_tempDir, true);

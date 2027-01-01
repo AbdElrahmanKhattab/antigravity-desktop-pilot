@@ -245,6 +245,7 @@ public partial class App : System.Windows.Application
             _bridge.BringLaunchedAppsToFront = _prefs.BringLaunchedAppsToFront;
             _bridge.LaunchedWindowActivated = WindowFocusHelper.BringToFront;
             _bridge.WindowRectResolver = WindowFocusHelper.TryGetWindowRect;
+            _bridge.WindowProcessNameResolver = WindowFocusHelper.TryGetProcessNameByHwnd;
             _bridge.SensitiveImageCropper = SensitiveImageHelper.CropToScopeInRam;
             _bridge.VisionImageAnnotator = VisionGridStamper.StampCoordinateGrid;
             _bridge.ElementFromPointResolver = NativeUiaHelper.TryGetElementAtPoint;
