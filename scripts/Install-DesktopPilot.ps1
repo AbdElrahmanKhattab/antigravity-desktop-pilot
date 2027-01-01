@@ -1,4 +1,4 @@
-﻿[CmdletBinding()]
+[CmdletBinding()]
 param(
     [switch]$PortableOnly,
     [switch]$InstallVoice,
@@ -14,6 +14,7 @@ $InstallRoot = Join-Path $env:LOCALAPPDATA 'Programs\AntigravityDesktopPilot'
 $DataRoot    = Join-Path $env:LOCALAPPDATA 'AntigravityDesktopPilot'
 $DesktopLnk  = Join-Path ([Environment]::GetFolderPath('Desktop')) 'Antigravity Desktop Pilot.lnk'
 $StartLnk    = Join-Path ([Environment]::GetFolderPath('Programs')) 'Antigravity Desktop Pilot.lnk'
+$StartupLnk  = Join-Path ([Environment]::GetFolderPath('Startup')) 'Antigravity Desktop Pilot.lnk'
 
 $NexusUrl       = 'https://github.com/pironjulien/NexusWindows/releases/download/v3.20.14/NexusWindows-win-x64.zip'
 $NexusZipSha256 = '5421504148241cce791ec0c7bbc5ab7607dfd39d94ac7f23ede1642b87950aaf'
@@ -50,7 +51,7 @@ if ($Uninstall) {
     Start-Sleep -Milliseconds 400
 
     $startFolder = Join-Path ([Environment]::GetFolderPath('Programs')) 'Antigravity Desktop Pilot'
-    foreach ($lnk in @($DesktopLnk, $StartLnk)) {
+    foreach ($lnk in @($DesktopLnk, $StartLnk, $StartupLnk)) {
         if (Test-Path -LiteralPath $lnk) {
             Remove-Item -LiteralPath $lnk -Force -ErrorAction SilentlyContinue
             Write-Host "[OK] Removed shortcut: $lnk" -ForegroundColor Green

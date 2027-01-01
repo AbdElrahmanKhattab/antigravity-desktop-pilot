@@ -14,6 +14,7 @@ using DesktopPilot.Core.Privacy;
 using DesktopPilot.Core.Safety;
 using DesktopPilot.Core.Settings;
 using DesktopPilot.Core.Ui;
+using DesktopPilot.Core.Updates;
 using DesktopPilot.Core.Voice;
 
 namespace DesktopPilot.App;
@@ -58,6 +59,10 @@ public partial class App : System.Windows.Application
     private int _mcpToolCount;
     private int _turnToolCalls;
     private Mutex? _singleInstanceMutex;
+    private GitHubReleaseUpdateCheckService? _updateService;
+    private StartupShortcutManager? _startupManager;
+    private CancellationTokenSource? _appShutdownCts;
+    private string? _notifiedUpdateTag;
 
     protected override async void OnStartup(StartupEventArgs e)
     {
@@ -165,6 +170,9 @@ public partial class App : System.Windows.Application
         _audit = new AuditLogger();
         _prefsStore = new UserPreferencesStore();
         _prefs = _prefsStore.Load();
+        _appShutdownCts = new CancellationTokenSource();
+        _updateService = new GitHubReleaseUpdateCheckService();
+        _startupManager = new StartupShortcutManager();
         _quota = new SessionQuotaTracker();
         _analytics = new TaskAnalyticsStore();
         _sensitiveState = new SensitiveSessionState();
@@ -200,6 +208,7 @@ public partial class App : System.Windows.Application
         _toast = new ToastNotifier(_tray, Dispatcher);
         _toast.ToastClicked += () => _pill.ShowModal(focusInput: true);
         _toast.ToastReplyReceived += async reply => await HandlePromptAsync(reply);
+        _toast.UpdateToastClicked += OpenValidatedReleaseUrl;
 
         _tray.TogglePillRequested += TogglePill;
         _tray.NewSessionRequested += async () => await ResetSessionAsync();
@@ -209,11 +218,21 @@ public partial class App : System.Windows.Application
         _tray.ToggleBringToFrontRequested += ToggleBringToFront;
         _tray.ToggleToastsRequested += ToggleToasts;
         _tray.ToggleAutoAllowRequested += ToggleAutoAllow;
+        _tray.ToggleAutoUpdateCheckRequested += ToggleAutoUpdateCheck;
+        _tray.ToggleStartWithWindowsRequested += ToggleStartWithWindows;
+        _tray.CheckForUpdatesNowRequested += async () => await RunUpdateCheckAsync(_appShutdownCts.Token, isManual: true);
         _tray.EmergencyStopRequested += TriggerEmergencyStop;
         _tray.ExitRequested += async () => await ShutdownCleanlyAsync();
-        _tray.SyncToggleStates(_prefs.VisualFallbackEnabled, _prefs.BringLaunchedAppsToFront, _prefs.EnableWindowsToasts, false);
+        _tray.SyncToggleStates(
+            _prefs.VisualFallbackEnabled,
+            _prefs.BringLaunchedAppsToFront,
+            _prefs.EnableWindowsToasts,
+            false,
+            _prefs.EnableAutoUpdateCheck,
+            _startupManager.IsEnabled());
 
         _pill.StopRequested += TriggerEmergencyStop;
+        _pill.UpdateReleaseOpenRequested += OpenValidatedReleaseUrl;
         _pill.PttToggleRequested += async () => await TogglePttAsync();
         _pill.NewSessionRequested += ResetSessionAsync;
         _pill.SensitiveSessionRequested += async () => await StartSensitiveSessionAsync();
@@ -381,6 +400,12 @@ public partial class App : System.Windows.Application
             _pill.SetState("Idle", "#38BDF8", readyForInput: true);
             _pill.SetVisualFallbackState(_policy.AllowGuardedVisualFallback);
             _pill.SetFooter($"MCP: {(_mcpToolCount > 0 ? $"{_mcpToolCount} tools" : "Connected")} | {_acp.ActiveModel} | Visual: {(_policy.AllowGuardedVisualFallback ? "ON" : "OFF")} | Focus: {(_bridge.BringLaunchedAppsToFront ? "ON" : "OFF")} | WDA: {_overlay.CaptureExcluded}");
+
+            // Non-blocking background update check; never delays readiness or blocks UI.
+            if (_prefs.EnableAutoUpdateCheck && _appShutdownCts is { } shutdownCts)
+            {
+                _ = RunUpdateCheckAsync(shutdownCts.Token, isManual: false);
+            }
         }
         catch (Exception ex)
         {
@@ -514,6 +539,98 @@ public partial class App : System.Windows.Application
         _prefsStore?.Save(_prefs);
         _tray?.SyncToggleStates(_prefs.VisualFallbackEnabled, _prefs.BringLaunchedAppsToFront, _prefs.EnableWindowsToasts, _bridge?.SessionAutoAllow == true);
         _pill?.SetFooter($"Windows Toasts: {(_prefs.EnableWindowsToasts ? "ON" : "OFF")}");
+    }
+
+    private void ToggleAutoUpdateCheck()
+    {
+        _prefs = _prefs with { EnableAutoUpdateCheck = !_prefs.EnableAutoUpdateCheck };
+        _prefsStore?.Save(_prefs);
+        _tray?.SyncToggleStates(
+            _prefs.VisualFallbackEnabled,
+            _prefs.BringLaunchedAppsToFront,
+            _prefs.EnableWindowsToasts,
+            _bridge?.SessionAutoAllow == true,
+            autoUpdateCheck: _prefs.EnableAutoUpdateCheck);
+        _pill?.SetFooter($"Auto-Update Check: {(_prefs.EnableAutoUpdateCheck ? "ON" : "OFF")}");
+    }
+
+    private void ToggleStartWithWindows()
+    {
+        if (_startupManager is null) return;
+        bool targetState = !_startupManager.IsEnabled();
+        var result = _startupManager.SetEnabled(targetState);
+        bool actualState = _startupManager.IsEnabled();
+        _tray?.SyncToggleStates(
+            _prefs.VisualFallbackEnabled,
+            _prefs.BringLaunchedAppsToFront,
+            _prefs.EnableWindowsToasts,
+            _bridge?.SessionAutoAllow == true,
+            startWithWindows: actualState);
+        _pill?.SetFooter(result.Success
+            ? $"Start with Windows: {(actualState ? "ON" : "OFF")}"
+            : $"Start with Windows failed: {result.Error}");
+    }
+
+    private async Task RunUpdateCheckAsync(CancellationToken ct, bool isManual)
+    {
+        if (_updateService is null) return;
+        try
+        {
+            var currentVersion = SemVer.FromAssembly(typeof(App).Assembly);
+            var enabled = isManual || _prefs.EnableAutoUpdateCheck;
+            var result = await _updateService.CheckForUpdateAsync(enabled, currentVersion, ct);
+
+            if (ct.IsCancellationRequested)
+                return;
+
+            var isSensitive = _sensitiveState?.IsActive == true;
+            var decision = UpdateNotificationPolicy.Evaluate(
+                result,
+                isSensitiveSessionActive: isSensitive,
+                alreadyNotifiedTag: isManual ? null : _notifiedUpdateTag);
+
+            if (decision.ShouldNotify && decision.ReleaseTag is not null && decision.ReleaseUrl is not null)
+            {
+                _notifiedUpdateTag = decision.ReleaseTag;
+                _pill?.ShowUpdateBanner(decision.ReleaseTag, decision.ReleaseUrl);
+                if (_prefs.EnableWindowsToasts && _sensitiveState?.IsActive != true)
+                {
+                    _toast?.ShowUpdateToast(decision.Title!, decision.Message!, decision.ReleaseUrl);
+                }
+                return;
+            }
+
+            if (isManual && !isSensitive)
+            {
+                var statusMsg = result.Status == UpdateCheckStatus.UpToDate
+                    ? $"Up to date (v{currentVersion})."
+                    : "Unable to check for updates right now.";
+                _pill?.SetFooter(statusMsg);
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            // Expected during shutdown.
+        }
+        catch (Exception ex)
+        {
+            DiagnosticErrorLogger.Shared.Log("UpdateCheck", ex);
+        }
+    }
+
+    private static void OpenValidatedReleaseUrl(string url)
+    {
+        if (!GitHubReleaseUpdateCheckService.IsAllowedReleaseUrl(url))
+            return;
+
+        try
+        {
+            Process.Start(new ProcessStartInfo(url) { UseShellExecute = true });
+        }
+        catch (Exception ex)
+        {
+            DiagnosticErrorLogger.Shared.Log("OpenReleaseUrl", ex);
+        }
     }
 
     private void ToggleAutoAllow()
@@ -1542,6 +1659,7 @@ public partial class App : System.Windows.Application
 
     private async Task ShutdownCleanlyAsync()
     {
+        try { _appShutdownCts?.Cancel(); } catch { }
         if (_sensitiveState?.IsActive == true)
         {
             await EndSensitiveSessionAsync();
@@ -1552,6 +1670,8 @@ public partial class App : System.Windows.Application
         _recorder?.Dispose();
         _handsFreeRecorder?.Dispose();
         _voice?.Dispose();
+        _updateService?.Dispose();
+        _appShutdownCts?.Dispose();
         _hudWindow?.Close();
         _overlay?.Close();
         _pill?.Close();

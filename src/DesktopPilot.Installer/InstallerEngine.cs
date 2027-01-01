@@ -4,6 +4,8 @@ using System.IO.Compression;
 using System.Net.Http;
 using System.Reflection;
 using System.Security.Cryptography;
+using System.Text.Json;
+using System.Text.Json.Nodes;
 
 namespace DesktopPilot.Installer;
 
@@ -12,7 +14,9 @@ public sealed record InstallOptions(
     bool DownloadWhisperVoice,
     bool CreateDesktopShortcut,
     bool CreateStartMenuShortcut,
-    bool LaunchAfterInstall);
+    bool LaunchAfterInstall,
+    bool EnableAutoUpdateCheck = true,
+    bool StartWithWindows = false);
 
 public sealed record InstallProgress(double Percent, string Status, string Detail);
 
@@ -28,10 +32,113 @@ public static class InstallerEngine
     public const string WhisperUrl = "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-small-q5_1.bin";
     public const string WhisperSha256 = "AE85E4A935D7A567BD102FE55AFC16BB595BDB618E11B2FC7591BC08120411BB";
 
+    public const string StartupShortcutFileName = "Antigravity Desktop Pilot.lnk";
+
     public static string DefaultInstallDir => Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
         "Programs",
         "AntigravityDesktopPilot");
+
+    public static string DefaultSettingsFilePath => Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+        "AntigravityDesktopPilot",
+        "settings.json");
+
+    public static string GetStartupShortcutPath(string? startupDir = null)
+    {
+        var dir = string.IsNullOrWhiteSpace(startupDir)
+            ? Environment.GetFolderPath(Environment.SpecialFolder.Startup)
+            : startupDir;
+        return Path.Combine(dir, StartupShortcutFileName);
+    }
+
+    public static bool IsStartupShortcutPresent(string? startupDir = null) =>
+        File.Exists(GetStartupShortcutPath(startupDir));
+
+    public static bool ReadExistingAutoUpdatePreference(string? settingsPath = null, bool defaultValue = true)
+    {
+        var path = string.IsNullOrWhiteSpace(settingsPath) ? DefaultSettingsFilePath : settingsPath;
+        try
+        {
+            if (!File.Exists(path)) return defaultValue;
+            var node = JsonNode.Parse(File.ReadAllText(path)) as JsonObject;
+            if (node is not null &&
+                node.TryGetPropertyValue("EnableAutoUpdateCheck", out var prop) &&
+                prop is JsonValue jv &&
+                jv.TryGetValue<bool>(out var existing))
+            {
+                return existing;
+            }
+        }
+        catch { }
+        return defaultValue;
+    }
+
+    public static void MergeAutoUpdatePreference(bool enabled, string? settingsPath = null)
+    {
+        var path = string.IsNullOrWhiteSpace(settingsPath) ? DefaultSettingsFilePath : settingsPath;
+        JsonObject root;
+        try
+        {
+            if (File.Exists(path))
+            {
+                root = JsonNode.Parse(File.ReadAllText(path)) as JsonObject ?? new JsonObject();
+            }
+            else
+            {
+                root = new JsonObject();
+            }
+        }
+        catch
+        {
+            root = new JsonObject();
+        }
+
+        root["EnableAutoUpdateCheck"] = enabled;
+
+        var dir = Path.GetDirectoryName(path);
+        if (!string.IsNullOrWhiteSpace(dir)) Directory.CreateDirectory(dir);
+
+        var tempPath = $"{path}.{Guid.NewGuid():N}.tmp";
+        var opts = new JsonSerializerOptions { WriteIndented = true };
+        File.WriteAllText(tempPath, root.ToJsonString(opts));
+        File.Move(tempPath, path, overwrite: true);
+    }
+
+    public static bool ApplyStartupShortcut(
+        bool enabled,
+        string appExe,
+        string installDir,
+        string iconPath,
+        string? startupDir = null)
+    {
+        var startupLnk = GetStartupShortcutPath(startupDir);
+        try
+        {
+            if (enabled)
+            {
+                if (!File.Exists(appExe))
+                    return false;
+                var dir = Path.GetDirectoryName(startupLnk);
+                if (!string.IsNullOrWhiteSpace(dir)) Directory.CreateDirectory(dir);
+                CreateShortcut(
+                    startupLnk,
+                    appExe,
+                    installDir,
+                    iconPath,
+                    "Antigravity Desktop Pilot — Windows UIA-First AI Companion");
+                return true;
+            }
+
+            if (File.Exists(startupLnk))
+                File.Delete(startupLnk);
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
+    }
 
     public static bool HasEmbeddedPayload(out long bytes)
     {
@@ -132,6 +239,11 @@ public static class InstallerEngine
                     "Uninstall Antigravity Desktop Pilot");
             }
         }
+
+        // 5. Persist auto-update preference (merging with any existing settings) and apply optional Startup shortcut
+        progress.Report(new InstallProgress(98, "Applying preferences & startup options…", "Preserving existing user settings"));
+        MergeAutoUpdatePreference(options.EnableAutoUpdateCheck);
+        ApplyStartupShortcut(options.StartWithWindows, appExe, installDir, iconPath);
 
         progress.Report(new InstallProgress(100, "Installation complete!", $"Installed to {installDir}"));
     }

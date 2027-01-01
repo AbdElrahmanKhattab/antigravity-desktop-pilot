@@ -14,6 +14,8 @@ public sealed class TrayController : IDisposable
     private readonly WinForms.ToolStripMenuItem _focusItem;
     private readonly WinForms.ToolStripMenuItem _toastsItem;
     private readonly WinForms.ToolStripMenuItem _autoAllowItem;
+    private readonly WinForms.ToolStripMenuItem _autoUpdateItem;
+    private readonly WinForms.ToolStripMenuItem _startWithWindowsItem;
 
     public event Action? TogglePillRequested;
     public event Action? EmergencyStopRequested;
@@ -22,6 +24,9 @@ public sealed class TrayController : IDisposable
     public event Action? ToggleBringToFrontRequested;
     public event Action? ToggleToastsRequested;
     public event Action? ToggleAutoAllowRequested;
+    public event Action? ToggleAutoUpdateCheckRequested;
+    public event Action? ToggleStartWithWindowsRequested;
+    public event Action? CheckForUpdatesNowRequested;
     public event Action? MemoryViewerRequested;
     public event Action? SensitiveSessionRequested;
     public event Action? ExitRequested;
@@ -60,6 +65,18 @@ public sealed class TrayController : IDisposable
         menu.Items.Add(_autoAllowItem);
 
         menu.Items.Add(new WinForms.ToolStripSeparator());
+
+        _autoUpdateItem = new WinForms.ToolStripMenuItem("Check for Updates on Launch") { CheckOnClick = false };
+        _autoUpdateItem.Click += (_, _) => ToggleAutoUpdateCheckRequested?.Invoke();
+        menu.Items.Add(_autoUpdateItem);
+
+        _startWithWindowsItem = new WinForms.ToolStripMenuItem("Start with Windows") { CheckOnClick = false };
+        _startWithWindowsItem.Click += (_, _) => ToggleStartWithWindowsRequested?.Invoke();
+        menu.Items.Add(_startWithWindowsItem);
+
+        menu.Items.Add("Check for Updates Now", null, (_, _) => CheckForUpdatesNowRequested?.Invoke());
+
+        menu.Items.Add(new WinForms.ToolStripSeparator());
         menu.Items.Add("Emergency Stop (Ctrl+Alt+F12)", null, (_, _) => EmergencyStopRequested?.Invoke());
         menu.Items.Add("Open Audit Logs", null, (_, _) =>
         {
@@ -79,12 +96,22 @@ public sealed class TrayController : IDisposable
         _icon.DoubleClick += (_, _) => TogglePillRequested?.Invoke();
     }
 
-    public void SyncToggleStates(bool visualFallback, bool bringLaunchedToFront, bool enableToasts, bool sessionAutoAllow = false)
+    public void SyncToggleStates(
+        bool visualFallback,
+        bool bringLaunchedToFront,
+        bool enableToasts,
+        bool sessionAutoAllow = false,
+        bool? autoUpdateCheck = null,
+        bool? startWithWindows = null)
     {
         _visualItem.Checked = visualFallback;
         _focusItem.Checked = bringLaunchedToFront;
         _toastsItem.Checked = enableToasts;
         _autoAllowItem.Checked = sessionAutoAllow;
+        if (autoUpdateCheck.HasValue)
+            _autoUpdateItem.Checked = autoUpdateCheck.Value;
+        if (startWithWindows.HasValue)
+            _startWithWindowsItem.Checked = startWithWindows.Value;
     }
 
     public void ShowBalloon(string title, string text)

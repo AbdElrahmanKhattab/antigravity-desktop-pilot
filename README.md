@@ -85,10 +85,10 @@ Download the branded self-contained Windows x64 installer from **[GitHub Release
    - Automatically checks for **Google Antigravity CLI (`agy.exe`)** — if not installed yet, opens `https://antigravity.google` for you and lets you re-check with one click.
    - Lets you choose your install folder (defaults to `%LOCALAPPDATA%\Programs\AntigravityDesktopPilot`, zero admin rights, zero Registry/`PATH` edits).
    - Automatically downloads & SHA-256 verifies `NexusWindows v3.20.14` (~13 MB), with an optional checkbox for the offline Arabic + English Whisper voice model (~181 MB).
-   - Creates **Desktop** and **Start Menu** shortcuts with the custom app icon (right-click the shortcut → **Pin to taskbar** on Windows 11 for taskbar access) and launches the app!
-3. To uninstall anytime, use the Start Menu **Uninstall Antigravity Desktop Pilot** shortcut or `Uninstall-DesktopPilot.cmd`.
+   - Creates **Desktop** and **Start Menu** shortcuts with the custom app icon (right-click the shortcut → **Pin to taskbar** on Windows 11 for taskbar access), lets you independently toggle **automatic update checks on launch** and **Start with Windows** (opt-in per-user Startup folder shortcut), and launches the app!
+3. To uninstall anytime, use the Start Menu **Uninstall Antigravity Desktop Pilot** shortcut or `Uninstall-DesktopPilot.cmd` (which also removes the per-user Startup shortcut cleanly if it was enabled).
 
-> Prefer a portable ZIP without the GUI installer? Download **`AntigravityDesktopPilot-v1.2.0-win-x64.zip`** from the same release, extract it, and double-click **`Install-And-Run.cmd`**.
+> Prefer a portable ZIP without the GUI installer? Download **`AntigravityDesktopPilot-v1.2.0-win-x64.zip`** from the same release, extract it, and double-click **`Install-And-Run.cmd`**. Note: running an extracted portable copy directly (without the installer or `-Uninstall`) does not create or remove Windows Startup shortcuts unless you explicitly toggle **Start with Windows** from the System Tray menu.
 
 ---
 
@@ -270,8 +270,10 @@ For the full system diagram, process isolation model, complete file map, 12-tool
 ## Security, Privacy & Clean Uninstall
 
 - **Zero Global System Mutation:** Desktop Pilot never edits `~/.gemini/config/mcp_config.json`, system `PATH`, Windows Registry startup entries, scheduled tasks, or browser extensions.
+- **Optional Per-User Windows Startup:** Only when you explicitly opt in (via the Setup Wizard checkbox or the System Tray **Start with Windows** toggle), the app creates a single per-user shortcut at `%APPDATA%\Microsoft\Windows\Start Menu\Programs\Startup\Antigravity Desktop Pilot.lnk` (zero admin rights, zero Registry edits). Unchecking it in Setup, toggling it off in the Tray, or running `Uninstall-DesktopPilot.cmd` / `Install-DesktopPilot.ps1 -Uninstall` removes it cleanly with zero residue.
+- **Read-Only Update Checks:** When `EnableAutoUpdateCheck` is enabled in `settings.json` (toggleable in Setup or the System Tray menu), launch triggers one non-blocking, unauthenticated `GET` request to `https://api.github.com/repos/AbdElrahmanKhattab/antigravity-desktop-pilot/releases/latest` with zero user/session identifiers or telemetry. Offline, timeout, and GitHub rate-limit (`403`/`429`) states fail silently without delaying startup. Updates are **never** silently downloaded or executed — notifications are suppressed during Sensitive Sessions and only link to the validated GitHub Release page so you can verify `SHA256SUMS.txt` before installing.
 - **Local Runtime Data Only:** Logs, preferences, analytics, and per-app memory live solely under `%LOCALAPPDATA%\AntigravityDesktopPilot\`.
-- **1-Step Uninstall:** Close the app and delete this repository folder plus `%LOCALAPPDATA%\AntigravityDesktopPilot\`.
+- **1-Step Uninstall:** Run `Uninstall-DesktopPilot.cmd` (or `.\scripts\Install-DesktopPilot.ps1 -Uninstall`), or for a source/portable checkout, disable **Start with Windows** if enabled and delete the folder plus `%LOCALAPPDATA%\AntigravityDesktopPilot\`.
 
 ---
 

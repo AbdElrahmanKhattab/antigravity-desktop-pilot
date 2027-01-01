@@ -28,6 +28,9 @@ public partial class PillWindow : Window
     private bool _displayEventsSubscribed;
     private double? _initialLeft;
     private double? _initialTop;
+    private string? _pendingUpdateTag;
+    private string? _pendingUpdateUrl;
+    private bool _updateBannerDismissed;
     private readonly List<string> _promptHistory = new();
     private int _historyIndex = -1;
 
@@ -44,6 +47,7 @@ public partial class PillWindow : Window
     public event Action? AutoAllowToggleRequested;
     public event Action? HudToggleRequested;
     public event Action<double, double>? PositionChanged;
+    public event Action<string>? UpdateReleaseOpenRequested;
 
     public PillWindow()
     {
@@ -571,10 +575,62 @@ public partial class PillWindow : Window
             SensitiveBanner.Visibility = active ? Visibility.Visible : Visibility.Collapsed;
             CopyBtn.Visibility = active ? Visibility.Collapsed : Visibility.Visible;
             AutoAllowBtn.IsEnabled = !active;
-            if (active) SetAutoAllowState(false);
+            if (active)
+            {
+                SetAutoAllowState(false);
+                UpdateBanner.Visibility = Visibility.Collapsed;
+            }
+            else if (!_updateBannerDismissed && !string.IsNullOrWhiteSpace(_pendingUpdateUrl) && !string.IsNullOrWhiteSpace(_pendingUpdateTag))
+            {
+                UpdateBannerText.Text = $"⬆ Update {_pendingUpdateTag} available on GitHub Releases";
+                UpdateBanner.Visibility = Visibility.Visible;
+            }
             SensitiveBtn.Background = new SolidColorBrush((System.Windows.Media.Color)System.Windows.Media.ColorConverter.ConvertFromString(active ? "#7E22CE" : "#1E293B"));
             SensitiveBtn.ToolTip = active ? "Sensitive Session Active (click End in banner to exit)" : "Start Sensitive Session (Scoped Privacy Mode)";
         });
+    }
+
+    public void ShowUpdateBanner(string releaseTag, string releaseUrl)
+    {
+        if (string.IsNullOrWhiteSpace(releaseTag) || string.IsNullOrWhiteSpace(releaseUrl))
+            return;
+
+        Dispatcher.BeginInvoke(() =>
+        {
+            _pendingUpdateTag = releaseTag.Trim();
+            _pendingUpdateUrl = releaseUrl.Trim();
+            _updateBannerDismissed = false;
+
+            if (_isSensitiveActive)
+            {
+                UpdateBanner.Visibility = Visibility.Collapsed;
+                return;
+            }
+
+            UpdateBannerText.Text = $"⬆ Update {_pendingUpdateTag} available on GitHub Releases";
+            UpdateBanner.Visibility = Visibility.Visible;
+        });
+    }
+
+    public void HideUpdateBanner()
+    {
+        Dispatcher.BeginInvoke(() =>
+        {
+            _updateBannerDismissed = true;
+            UpdateBanner.Visibility = Visibility.Collapsed;
+        });
+    }
+
+    private void OpenUpdateReleaseBtn_Click(object sender, RoutedEventArgs e)
+    {
+        if (!string.IsNullOrWhiteSpace(_pendingUpdateUrl))
+            UpdateReleaseOpenRequested?.Invoke(_pendingUpdateUrl);
+    }
+
+    private void DismissUpdateBtn_Click(object sender, RoutedEventArgs e)
+    {
+        _updateBannerDismissed = true;
+        UpdateBanner.Visibility = Visibility.Collapsed;
     }
 
     public void SetAutoAllowState(bool enabled)

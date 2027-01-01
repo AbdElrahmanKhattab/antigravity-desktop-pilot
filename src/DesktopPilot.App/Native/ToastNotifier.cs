@@ -15,6 +15,7 @@ public sealed class ToastNotifier
 
     public event Action<string>? ToastReplyReceived;
     public event Action? ToastClicked;
+    public event Action<string>? UpdateToastClicked;
 
     [DllImport("shell32.dll", CharSet = CharSet.Unicode)]
     private static extern int SetCurrentProcessExplicitAppUserModelID(string AppID);
@@ -72,6 +73,48 @@ public sealed class ToastNotifier
                 {
                     _dispatcher.BeginInvoke(() => ToastClicked?.Invoke());
                 }
+            };
+
+            ToastNotificationManager.CreateToastNotifier(AppId).Show(toast);
+        }
+        catch
+        {
+            _trayFallback?.ShowBalloon(title, shortBody);
+        }
+    }
+
+    public void ShowUpdateToast(string title, string body, string releaseUrl)
+    {
+        var shortBody = body.Length > 180 ? body[..180] + "…" : body;
+        try
+        {
+            if (!_aumidSet)
+            {
+                SetCurrentProcessExplicitAppUserModelID(AppId);
+                _aumidSet = true;
+            }
+
+            var escapedTitle = SecurityElement.Escape(title) ?? "Desktop Pilot Update";
+            var escapedBody = SecurityElement.Escape(shortBody) ?? "";
+
+            var xml =
+                $"<toast activationType=\"foreground\" launch=\"open_update\">" +
+                $"<visual><binding template=\"ToastGeneric\">" +
+                $"<text>{escapedTitle}</text>" +
+                $"<text>{escapedBody}</text>" +
+                $"</binding></visual>" +
+                $"<actions>" +
+                $"<action content=\"View Release\" arguments=\"open_update\" activationType=\"foreground\" />" +
+                $"</actions>" +
+                $"</toast>";
+
+            var doc = new XmlDocument();
+            doc.LoadXml(xml);
+
+            var toast = new ToastNotification(doc);
+            toast.Activated += (_, _) =>
+            {
+                _dispatcher.BeginInvoke(() => UpdateToastClicked?.Invoke(releaseUrl));
             };
 
             ToastNotificationManager.CreateToastNotifier(AppId).Show(toast);

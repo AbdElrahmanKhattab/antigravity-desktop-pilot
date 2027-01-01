@@ -255,6 +255,20 @@
                     </Grid>
                 </Border>
 
+                <!-- Subtle Dismissible Update Available Banner (Suppressed in Sensitive Session) -->
+                <Border x:Name="UpdateBanner" Visibility="Collapsed" Background="#0C2233" BorderBrush="#38BDF8" BorderThickness="1" CornerRadius="10" Padding="9,5" Margin="0,0,0,8">
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="Auto"/>
+                            <ColumnDefinition Width="Auto"/>
+                        </Grid.ColumnDefinitions>
+                        <TextBlock x:Name="UpdateBannerText" Text="⬆ Update available" Foreground="#BAE6FD" FontSize="10.8" FontWeight="SemiBold" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
+                        <Button x:Name="OpenUpdateReleaseBtn" Grid.Column="1" Content="View Release ↗" Click="OpenUpdateReleaseBtn_Click" Style="{StaticResource PillBtn}" Background="#0284C7" Padding="9,3" Margin="6,0,4,0" FontSize="10.5" FontWeight="SemiBold"/>
+                        <Button x:Name="DismissUpdateBtn" Grid.Column="2" Content="✕" Click="DismissUpdateBtn_Click" Style="{StaticResource PillBtn}" Background="#1E293B" Padding="7,3" FontSize="10.5" ToolTip="Dismiss update notice"/>
+                    </Grid>
+                </Border>
+
                 <!-- Input -->
                 <Border Background="#111827" BorderBrush="#26334D" BorderThickness="1.1" CornerRadius="12" Padding="10,4,5,4" Margin="0,0,0,8">
                     <Grid>
