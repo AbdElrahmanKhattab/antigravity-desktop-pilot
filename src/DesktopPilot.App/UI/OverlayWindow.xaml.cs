@@ -577,6 +577,49 @@ public partial class OverlayWindow : Window
         _intentAutoHideTimer.Start();
     }
 
+    /// <summary>
+    /// Lightweight per-step snap + click ripple for pace="burst" mouse sequences
+    /// without queuing 200ms arc-flight animations that would trail behind 20ms clicks.
+    /// </summary>
+    public void ShowBurstStepPulse(MouseBurstPulse pulse)
+    {
+        if (!IsVisible) Show();
+        StopActiveCursorAnimations();
+
+        var (originX, originY) = GetWindowPhysicalOrigin();
+        var (scaleX, scaleY) = GetDpiScale();
+        var box = OverlayCoordinateMath.PhysicalRectToOverlayDip(
+            pulse.ScreenX - 18, pulse.ScreenY - 18, 36, 36,
+            originX, originY, scaleX, scaleY,
+            minWidth: 28, minHeight: 22);
+
+        var accentHex = PilotOverlayTheme.AccentHex(CursorMood.Acting);
+        var accent = ParseWpfColor(accentHex, "#38BDF8");
+        var accentBrush = new SolidColorBrush(accent);
+
+        UpdateTargetLockBrackets(box.Width, box.Height, accent, accentBrush);
+        Canvas.SetLeft(TargetBox, box.X);
+        Canvas.SetTop(TargetBox, box.Y);
+        TargetBox.Visibility = Visibility.Visible;
+
+        double centerX = box.X + box.Width / 2.0;
+        double centerY = box.Y + box.Height / 2.0;
+        _cursorDipX = centerX;
+        _cursorDipY = centerY;
+
+        ApplyCursorAppearance(accentHex, CursorShape.Arrow, showThinkingRing: false);
+        SetCommentaryChip(pulse.StepIndex, pulse.Verb, $"burst {pulse.StepIndex}/{pulse.TotalSteps}", accentHex, showCaret: false);
+
+        Canvas.SetLeft(PilotCursorGroup, centerX);
+        Canvas.SetTop(PilotCursorGroup, centerY);
+        PilotCursorGroup.Visibility = Visibility.Visible;
+
+        TriggerClickRipple();
+
+        _intentAutoHideTimer.Stop();
+        _intentAutoHideTimer.Start();
+    }
+
     private void UpdateTargetLockBrackets(double w, double h, System.Windows.Media.Color accent, SolidColorBrush brush)
     {
         TargetBox.Width = w;

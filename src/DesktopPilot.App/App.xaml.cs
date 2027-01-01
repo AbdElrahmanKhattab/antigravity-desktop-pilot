@@ -241,7 +241,7 @@ public partial class App : System.Windows.Application
             _nexusHost = new NexusEngineHost(ResolveNexusExePath());
             await _nexusHost.StartAndWarmAsync();
 
-            _bridge = new McpBridgeServer(new NexusMcpBackend(_nexusHost), _policy, _audit, _memory, keyBurstInjector: new Win32KeyBurstInjector(), sensitiveState: _sensitiveState);
+            _bridge = new McpBridgeServer(new NexusMcpBackend(_nexusHost), _policy, _audit, _memory, keyBurstInjector: new Win32KeyBurstInjector(), sensitiveState: _sensitiveState, mouseBurstInjector: new Win32MouseBurstInjector());
             _bridge.BringLaunchedAppsToFront = _prefs.BringLaunchedAppsToFront;
             _bridge.LaunchedWindowActivated = WindowFocusHelper.BringToFront;
             _bridge.WindowRectResolver = WindowFocusHelper.TryGetWindowRect;
@@ -271,6 +271,10 @@ public partial class App : System.Windows.Application
                 _hudFeed.AddAction(string.IsNullOrWhiteSpace(intent.Verb) ? "act" : intent.Verb, intent.Label);
                 _hudWindow?.SetCornerAutoShrink(true);
                 SyncHudState(HudOrbState.Tool, string.IsNullOrWhiteSpace(intent.Verb) ? "PILOT ACTING" : intent.Verb.ToUpperInvariant());
+            };
+            _bridge.BurstStepPulseRaised += pulse =>
+            {
+                Dispatcher.BeginInvoke(() => _overlay.ShowBurstStepPulse(pulse));
             };
             _bridge.ScreenWriteRequested += cmd => _overlay.ShowScreenMessage(cmd);
             _bridge.ScreenClearRequested += cmd => _overlay.ClearScreenMessage(cmd.IncludeCursor);
