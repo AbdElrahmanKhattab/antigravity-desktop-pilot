@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.Json.Nodes;
 
 namespace DesktopPilot.Core.Settings;
 
@@ -8,6 +9,7 @@ public sealed record UserPreferences
     public bool VisualFallbackEnabled { get; init; } = true;
     public bool BringLaunchedAppsToFront { get; init; } = true;
     public bool EnableWindowsToasts { get; init; } = true;
+    public bool EnableAutoUpdateCheck { get; init; } = true;
     public double? OrbLeft { get; init; }
     public double? OrbTop { get; init; }
     public long SessionTokenWarningThreshold { get; init; } = 120_000;
@@ -53,6 +55,31 @@ public sealed class UserPreferencesStore
 
         var tempPath = $"{_filePath}.{Guid.NewGuid():N}.tmp";
         File.WriteAllText(tempPath, JsonSerializer.Serialize(prefs, JsonOpts));
+        File.Move(tempPath, _filePath, overwrite: true);
+    }
+
+    public void MergeEnableAutoUpdateCheck(bool enabled)
+    {
+        JsonObject root;
+        try
+        {
+            if (File.Exists(_filePath))
+                root = JsonNode.Parse(File.ReadAllText(_filePath)) as JsonObject ?? new JsonObject();
+            else
+                root = new JsonObject();
+        }
+        catch
+        {
+            root = new JsonObject();
+        }
+
+        root["EnableAutoUpdateCheck"] = enabled;
+
+        var dir = Path.GetDirectoryName(_filePath);
+        if (!string.IsNullOrWhiteSpace(dir)) Directory.CreateDirectory(dir);
+
+        var tempPath = $"{_filePath}.{Guid.NewGuid():N}.tmp";
+        File.WriteAllText(tempPath, root.ToJsonString(JsonOpts));
         File.Move(tempPath, _filePath, overwrite: true);
     }
 }

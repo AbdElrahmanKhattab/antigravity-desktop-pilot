@@ -17,6 +17,8 @@ public partial class InstallerWindow : Window
     {
         InitializeComponent();
         InstallDirBox.Text = InstallerEngine.DefaultInstallDir;
+        AutoUpdateCheck.IsChecked = InstallerEngine.ReadExistingAutoUpdatePreference(defaultValue: true);
+        StartupShortcutCheck.IsChecked = InstallerEngine.IsStartupShortcutPresent();
 
         var ver = typeof(InstallerWindow).Assembly.GetName().Version;
         if (ver is not null)
@@ -120,7 +122,9 @@ public partial class InstallerWindow : Window
             DownloadWhisperVoice: WhisperCheck.IsChecked == true,
             CreateDesktopShortcut: DesktopShortcutCheck.IsChecked == true,
             CreateStartMenuShortcut: StartMenuShortcutCheck.IsChecked == true,
-            LaunchAfterInstall: LaunchAfterCheck.IsChecked == true);
+            LaunchAfterInstall: LaunchAfterCheck.IsChecked == true,
+            EnableAutoUpdateCheck: AutoUpdateCheck.IsChecked == true,
+            StartWithWindows: StartupShortcutCheck.IsChecked == true);
 
         _isInstalling = true;
         _installCts = new CancellationTokenSource();
@@ -153,6 +157,8 @@ public partial class InstallerWindow : Window
             FinishSummaryText.Text =
                 $"Installed to: {targetDir}\n" +
                 $"Voice Model: {(opts.DownloadWhisperVoice ? "Installed (Offline Arabic + English)" : "Skipped (re-run Setup anytime to add)")}\n" +
+                $"Auto-Update Check: {(opts.EnableAutoUpdateCheck ? "Enabled on launch (GitHub Releases, read-only)" : "Disabled")}\n" +
+                $"Start with Windows: {(opts.StartWithWindows ? "Enabled (per-user Startup shortcut)" : "Disabled")}\n" +
                 (hasAgy
                     ? "Google Antigravity CLI is ready."
                     : "Reminder: Finish installing & signing in to Google Antigravity before launching Desktop Pilot.");
