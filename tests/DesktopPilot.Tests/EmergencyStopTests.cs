@@ -189,4 +189,73 @@ public sealed class EmergencyStopTests
         await delayedResetTask!;
         Assert.Equal("STOPPED", uiState);
     }
+
+    [Fact]
+    public async Task PendingResetWait_DoesNotInvalidateAcp_When_NewSession_Already_Recovered()
+    {
+        var stalledReset = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        Task? currentResetMarker = stalledReset.Task;
+        int invalidateCalls = 0;
+
+        // Start waiter against stalledReset, then simulate a successful "+ New" clearing the marker before timeout.
+        var waitTask = EmergencyStopCoordinator.WaitPendingResetAsync(
+            stalledReset.Task,
+            getCurrentReset: () => currentResetMarker,
+            clearIfCurrent: t => { if (ReferenceEquals(currentResetMarker, t)) currentResetMarker = null; },
+            invalidateAcpAsync: () => { invalidateCalls++; return Task.CompletedTask; },
+            timeout: TimeSpan.FromMilliseconds(120));
+
+        await Task.Delay(25);
+        currentResetMarker = null; // "+ New" succeeded and cleared stale marker
+
+        var outcome = await waitTask;
+        Assert.Equal(PendingResetWaitOutcome.SupersededBeforeTimeout, outcome);
+        Assert.Equal(0, invalidateCalls);
+
+        // Contrast: when stalledReset STILL owns the marker at timeout, ACP IS invalidated and marker cleared.
+        currentResetMarker = stalledReset.Task;
+        var ownedOutcome = await EmergencyStopCoordinator.WaitPendingResetAsync(
+            stalledReset.Task,
+            getCurrentReset: () => currentResetMarker,
+            clearIfCurrent: t => { if (ReferenceEquals(currentResetMarker, t)) currentResetMarker = null; },
+            invalidateAcpAsync: () => { invalidateCalls++; return Task.CompletedTask; },
+            timeout: TimeSpan.FromMilliseconds(60));
+
+        Assert.Equal(PendingResetWaitOutcome.TimedOutAndInvalidated, ownedOutcome);
+        Assert.Null(currentResetMarker);
+        Assert.Equal(1, invalidateCalls);
+    }
+
+    [Fact]
+    public async Task WaitForCleanupIdleAsync_Blocks_PromptAdmission_Until_QueuedStopCleanup_Completes()
+    {
+        using var coordinator = new EmergencyStopCoordinator(asyncStepTimeout: TimeSpan.FromSeconds(2));
+        var cancelGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        bool cancelCompleted = false;
+
+        var stopTask = coordinator.ExecuteAsync(
+            stopBridgeAndRevokeLeases: () => { },
+            stopHandsFreeVoice: null,
+            stopRecorder: null,
+            clearOverlays: null,
+            cancelAcpAsync: async () =>
+            {
+                await cancelGate.Task;
+                cancelCompleted = true;
+            },
+            isSensitiveActive: () => false,
+            endSensitiveSessionAsync: null,
+            fallbackClearSensitive: null,
+            setStoppedUi: null,
+            logStopped: null);
+
+        var admitTask = coordinator.WaitForCleanupIdleAsync(TimeSpan.FromSeconds(2));
+        await Task.Delay(30);
+        Assert.False(admitTask.IsCompleted);
+
+        cancelGate.SetResult();
+        await stopTask;
+        Assert.True(await admitTask);
+        Assert.True(cancelCompleted);
+    }
 }

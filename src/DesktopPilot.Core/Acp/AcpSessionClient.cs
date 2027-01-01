@@ -153,14 +153,17 @@ public sealed class AcpSessionClient : IAsyncDisposable
             WorkingDirectory = _workspaceDir
         };
 
-        _process = Process.Start(psi) ?? throw new InvalidOperationException("Failed to launch agy.exe acp.");
-        _stdin = _process.StandardInput;
+        var proc = Process.Start(psi) ?? throw new InvalidOperationException("Failed to launch agy.exe acp.");
+        _process = proc;
+        _stdin = proc.StandardInput;
+        var stdoutReader = proc.StandardOutput;
+        var stderrReader = proc.StandardError;
         var procGen = Interlocked.Increment(ref _processGeneration);
-        _readLoop = Task.Run(() => ReadLoopAsync(_process.StandardOutput, procGen, ct), ct);
+        _readLoop = Task.Run(() => ReadLoopAsync(stdoutReader, procGen, ct), ct);
         _ = Task.Run(async () =>
         {
-            while (!_process.StandardError.EndOfStream)
-                await _process.StandardError.ReadLineAsync();
+            while (!stderrReader.EndOfStream)
+                await stderrReader.ReadLineAsync();
         });
 
         await CallAsync("initialize", new JsonObject

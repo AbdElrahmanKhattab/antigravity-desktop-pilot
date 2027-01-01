@@ -4,6 +4,13 @@ public sealed record EmergencyStopResult(
     long Sequence,
     IReadOnlyList<string> Errors);
 
+public enum PendingResetWaitOutcome
+{
+    Completed,
+    TimedOutAndInvalidated,
+    SupersededBeforeTimeout
+}
+
 /// <summary>
 /// Executes Emergency Stop in strict safety-first order with per-step fault isolation
 /// and concurrency/idempotency guarantees:
@@ -26,6 +33,50 @@ public sealed class EmergencyStopCoordinator : IDisposable
     {
         var timeout = asyncStepTimeout ?? DefaultAsyncStepTimeout;
         _asyncStepTimeout = timeout > TimeSpan.Zero ? timeout : DefaultAsyncStepTimeout;
+    }
+
+    /// <summary>
+    /// Waits (bounded by timeout) until all earlier Emergency Stop async cleanups have finished,
+    /// so a newly admitted prompt cannot be canceled by a queued stop still running cleanup.
+    /// </summary>
+    public async Task<bool> WaitForCleanupIdleAsync(TimeSpan? timeout = null)
+    {
+        var waitTimeout = timeout ?? TimeSpan.FromSeconds(5);
+        if (!await _asyncGate.WaitAsync(waitTimeout).ConfigureAwait(false))
+            return false;
+        _asyncGate.Release();
+        return true;
+    }
+
+    /// <summary>
+    /// Awaits a pending sensitive-session reset with a timeout. Only clears the marker and invalidates
+    /// ACP when <paramref name="pendingReset"/> still owns the current reset marker on timeout;
+    /// if a newer New-session recovery already cleared or replaced it, returns without invalidating ACP.
+    /// </summary>
+    public static async Task<PendingResetWaitOutcome> WaitPendingResetAsync(
+        Task pendingReset,
+        Func<Task?> getCurrentReset,
+        Action<Task> clearIfCurrent,
+        Func<Task> invalidateAcpAsync,
+        TimeSpan timeout)
+    {
+        using var delayCts = new CancellationTokenSource();
+        var delayTask = Task.Delay(timeout, delayCts.Token);
+        var completed = await Task.WhenAny(pendingReset, delayTask).ConfigureAwait(false);
+        if (completed == pendingReset)
+        {
+            delayCts.Cancel();
+            try { await pendingReset.ConfigureAwait(false); } catch { }
+            return PendingResetWaitOutcome.Completed;
+        }
+
+        // Timed out: only invalidate if pendingReset is STILL the active reset marker.
+        if (!ReferenceEquals(getCurrentReset(), pendingReset))
+            return PendingResetWaitOutcome.SupersededBeforeTimeout;
+
+        clearIfCurrent(pendingReset);
+        try { await invalidateAcpAsync().ConfigureAwait(false); } catch { }
+        return PendingResetWaitOutcome.TimedOutAndInvalidated;
     }
 
     public async Task<EmergencyStopResult> ExecuteAsync(

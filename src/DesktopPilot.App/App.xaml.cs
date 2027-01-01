@@ -675,18 +675,38 @@ public partial class App : System.Windows.Application
             return;
         }
 
+        // Wait (bounded) until cleanup for all earlier Emergency Stops finishes before capturing
+        // CurrentSequence, so a queued stop cannot cancel a prompt admitted during its cleanup wait.
+        if (!await _emergencyStop.WaitForCleanupIdleAsync(TimeSpan.FromSeconds(5)))
+        {
+            _pill.SetState("Error", "#EF4444", readyForInput: true, isThinkingOrActing: false);
+            _pill.SetOutput("Emergency Stop cleanup is still finishing; please retry in a moment.");
+            _pill.ShowModal(focusInput: false);
+            return;
+        }
+
         var entryStopGen = _emergencyStop.CurrentSequence;
 
         // Bound wait on any in-flight Sensitive Session ACP reset BEFORE turn admission / steering
         // so a new prompt never uses the pre-reset sensitive session and cannot block indefinitely.
         if (_pendingSensitiveResetTask is { IsCompleted: false } pendingReset)
         {
-            var resetWait = await Task.WhenAny(pendingReset, Task.Delay(TimeSpan.FromSeconds(5)));
-            if (resetWait != pendingReset)
+            var outcome = await EmergencyStopCoordinator.WaitPendingResetAsync(
+                pendingReset,
+                getCurrentReset: () => _pendingSensitiveResetTask,
+                clearIfCurrent: t =>
+                {
+                    if (ReferenceEquals(_pendingSensitiveResetTask, t))
+                        _pendingSensitiveResetTask = null;
+                },
+                invalidateAcpAsync: async () => await _acp.InvalidateProcessAsync(),
+                timeout: TimeSpan.FromSeconds(5));
+
+            if (outcome == PendingResetWaitOutcome.SupersededBeforeTimeout)
+                return;
+
+            if (outcome == PendingResetWaitOutcome.TimedOutAndInvalidated)
             {
-                if (ReferenceEquals(_pendingSensitiveResetTask, pendingReset))
-                    _pendingSensitiveResetTask = null;
-                try { await _acp.InvalidateProcessAsync(); } catch { }
                 if (_emergencyStop.CurrentSequence == entryStopGen)
                 {
                     _pill.SetState("Error", "#EF4444", readyForInput: true, isThinkingOrActing: false);
@@ -695,7 +715,6 @@ public partial class App : System.Windows.Application
                 }
                 return;
             }
-            try { await pendingReset; } catch { }
         }
 
         // Discard prompts whose stop generation changed while waiting on reset;
