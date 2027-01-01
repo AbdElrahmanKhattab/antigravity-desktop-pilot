@@ -78,6 +78,43 @@ public sealed class AppMemoryStoreTests : IDisposable
         Assert.Equal(1, store.MarkStaleIfVersionChanged("Browser", "133.0.0.0"));
     }
 
+    [Fact]
+    public void LegacyFile_WithoutFormatMarker_Preserves_RawPercentSequences_And_Retrieval_DoesNotDoubleEscape()
+    {
+        var store = new AppMemoryStore(_tempDir);
+        var legacyPath = store.GetAppFilePath("LegacyApp");
+        File.WriteAllText(legacyPath,
+            "# App Memory: LegacyApp\n\n" +
+            "## [Workflow: Open Docs]\n" +
+            "Provenance: [RESEARCHED | 1.0%25raw | 2026-12-20 | https://example.com/a%25b%7Cc]\n" +
+            "Click Help.\n");
+
+        var legacySections = store.GetSections("LegacyApp");
+        var legacy = Assert.Single(legacySections);
+        Assert.Equal("1.0%25raw", legacy.AppVersion);
+        Assert.Equal("https://example.com/a%25b%7Cc", legacy.SourceUrl);
+
+        // Save in v2 format with a URL containing %20 and %, verify disk is escaped once
+        // while RetrieveRelevantSections returns the original unescaped URL.
+        var originalUrl = "https://example.com/docs?q=a%20b&p=100%25";
+        store.SaveSection("ModernApp", new AppMemorySection(
+            "Search Docs",
+            MemoryProvenance.Researched,
+            "2.0|rc1",
+            "2026-12-31",
+            originalUrl,
+            "Use Ctrl+K."));
+
+        var rawDisk = File.ReadAllText(store.GetAppFilePath("ModernApp"));
+        Assert.Contains("<!-- format: v2 -->", rawDisk);
+        Assert.Contains("2.0%7Crc1", rawDisk);
+
+        var retrieved = store.RetrieveRelevantSections("ModernApp", "Search Docs");
+        Assert.Contains(originalUrl, retrieved);
+        Assert.DoesNotContain("%2520", retrieved);
+        Assert.Contains("2.0|rc1", retrieved);
+    }
+
     public void Dispose()
     {
         if (Directory.Exists(_tempDir)) Directory.Delete(_tempDir, true);

@@ -20,6 +20,8 @@ public sealed class EmergencyStopCoordinator : IDisposable
     private readonly TimeSpan _asyncStepTimeout;
     private long _sequence;
 
+    public long CurrentSequence => Volatile.Read(ref _sequence);
+
     public EmergencyStopCoordinator(TimeSpan? asyncStepTimeout = null)
     {
         var timeout = asyncStepTimeout ?? DefaultAsyncStepTimeout;

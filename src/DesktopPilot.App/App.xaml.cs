@@ -631,6 +631,7 @@ public partial class App : System.Windows.Application
         try
         {
             await _acp.ResetSessionAsync();
+            _pendingSensitiveResetTask = null;
             _bridge?.ResetTurnState();
             _quota?.ResetSession();
             _sessionUsed5h = 0;
@@ -674,6 +675,34 @@ public partial class App : System.Windows.Application
             return;
         }
 
+        var entryStopGen = _emergencyStop.CurrentSequence;
+
+        // Bound wait on any in-flight Sensitive Session ACP reset BEFORE turn admission / steering
+        // so a new prompt never uses the pre-reset sensitive session and cannot block indefinitely.
+        if (_pendingSensitiveResetTask is { IsCompleted: false } pendingReset)
+        {
+            var resetWait = await Task.WhenAny(pendingReset, Task.Delay(TimeSpan.FromSeconds(5)));
+            if (resetWait != pendingReset)
+            {
+                if (ReferenceEquals(_pendingSensitiveResetTask, pendingReset))
+                    _pendingSensitiveResetTask = null;
+                try { await _acp.InvalidateProcessAsync(); } catch { }
+                if (_emergencyStop.CurrentSequence == entryStopGen)
+                {
+                    _pill.SetState("Error", "#EF4444", readyForInput: true, isThinkingOrActing: false);
+                    _pill.SetOutput("Previous Sensitive Session reset timed out. ACP session was invalidated; please retry your prompt.");
+                    _pill.ShowModal(focusInput: false);
+                }
+                return;
+            }
+            try { await pendingReset; } catch { }
+        }
+
+        // Discard prompts whose stop generation changed while waiting on reset;
+        // prompts submitted AFTER Emergency Stop captured the new generation and proceed normally.
+        if (_emergencyStop.CurrentSequence != entryStopGen)
+            return;
+
         if (_turnActive)
         {
             _pill.SetState("Steering…", "#F59E0B", readyForInput: false, isThinkingOrActing: true);
@@ -682,12 +711,8 @@ public partial class App : System.Windows.Application
             {
                 await Task.WhenAny(_activeTurnTask, Task.Delay(2500));
             }
-        }
-
-        // Wait for any in-flight Sensitive Session ACP reset so a new prompt never uses the pre-reset session.
-        if (_pendingSensitiveResetTask is { IsCompleted: false } pendingReset)
-        {
-            try { await pendingReset; } catch { }
+            if (_emergencyStop.CurrentSequence != entryStopGen)
+                return;
         }
 
         _turnActive = true;

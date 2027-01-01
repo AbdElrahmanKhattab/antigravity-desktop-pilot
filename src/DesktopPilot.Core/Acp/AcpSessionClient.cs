@@ -527,6 +527,8 @@ public sealed class AcpSessionClient : IAsyncDisposable
         FailPendingRpcForGeneration(disposingGen, "ACP process disposed.");
     }
 
+    public ValueTask InvalidateProcessAsync() => DisposeProcessOnlyAsync();
+
     public async ValueTask DisposeAsync()
     {
         await DisposeProcessOnlyAsync();

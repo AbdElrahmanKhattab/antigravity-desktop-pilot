@@ -205,7 +205,7 @@ public sealed class AppMemoryStore
         var sb = new StringBuilder();
         foreach (var sec in ranked)
         {
-            var block = FormatSection(sec);
+            var block = FormatSectionForPresentation(sec);
             if (sb.Length + block.Length > maxChars) break;
             sb.AppendLine(block);
         }
@@ -257,16 +257,21 @@ public sealed class AppMemoryStore
         return trimmed;
     }
 
+    private const string EncodedFormatMarker = "<!-- format: v2 -->";
+
     public static List<AppMemorySection> ParseSections(string markdown)
     {
         var result = new List<AppMemorySection>();
         var lines = markdown.Split(["\r\n", "\n"], StringSplitOptions.None);
+        bool isEncodedV2 = lines.Any(l => string.Equals(l.Trim(), EncodedFormatMarker, StringComparison.OrdinalIgnoreCase));
         string? wf = null;
         var prov = MemoryProvenance.Inferred;
         string ver = "unknown";
         string date = "";
         string? src = null;
         var body = new StringBuilder();
+
+        string Decode(string raw) => isEncodedV2 ? UnescapeMetadataField(raw) : raw;
 
         void Flush()
         {
@@ -308,16 +313,16 @@ public sealed class AppMemoryStore
                     };
                 }
 
-                if (parts.Length >= 3 && DatePattern.IsMatch(UnescapeMetadataField(parts[2])))
+                if (parts.Length >= 3 && DatePattern.IsMatch(Decode(parts[2])))
                 {
                     // Positional layout: [TAG | VERSION | DATE (| URL)]
-                    var rawVer = UnescapeMetadataField(parts[1]);
+                    var rawVer = Decode(parts[1]);
                     if (!string.IsNullOrWhiteSpace(rawVer) && !ProvenanceTags.Contains(rawVer))
                         ver = rawVer;
-                    date = UnescapeMetadataField(parts[2]);
+                    date = Decode(parts[2]);
                     if (parts.Length >= 4)
                     {
-                        var rawUrl = UnescapeMetadataField(parts[3]);
+                        var rawUrl = Decode(parts[3]);
                         if (!string.IsNullOrWhiteSpace(rawUrl))
                             src = rawUrl;
                     }
@@ -326,7 +331,7 @@ public sealed class AppMemoryStore
                 {
                     for (int idx = 1; idx < parts.Length; idx++)
                     {
-                        var p = UnescapeMetadataField(parts[idx]);
+                        var p = Decode(parts[idx]);
                         if (ProvenanceTags.Contains(p)) continue;
 
                         if (DatePattern.IsMatch(p))
@@ -352,24 +357,19 @@ public sealed class AppMemoryStore
     {
         var sb = new StringBuilder();
         sb.AppendLine($"# App Memory: {appName}");
+        sb.AppendLine(EncodedFormatMarker);
         sb.AppendLine();
         foreach (var sec in sections)
         {
-            sb.AppendLine(FormatSection(sec));
+            sb.AppendLine(FormatSectionForStorage(sec));
             sb.AppendLine();
         }
         File.WriteAllText(path, sb.ToString());
     }
 
-    private static string FormatSection(AppMemorySection s)
+    private static string FormatSectionForStorage(AppMemorySection s)
     {
-        var tag = s.Provenance switch
-        {
-            MemoryProvenance.VerifiedPc => "VERIFIED-PC",
-            MemoryProvenance.Researched => "RESEARCHED",
-            MemoryProvenance.Stale => "STALE",
-            _ => "INFERRED"
-        };
+        var tag = FormatProvenanceTag(s.Provenance);
         var encVer = EscapeMetadataField(s.AppVersion);
         var encDate = EscapeMetadataField(s.LastVerifiedDate);
         var meta = string.IsNullOrWhiteSpace(s.SourceUrl)
@@ -377,6 +377,23 @@ public sealed class AppMemoryStore
             : $"[{tag} | {encVer} | {encDate} | {EscapeMetadataField(s.SourceUrl)}]";
         return $"## [Workflow: {s.WorkflowName}]\nProvenance: {meta}\n{s.Body}";
     }
+
+    private static string FormatSectionForPresentation(AppMemorySection s)
+    {
+        var tag = FormatProvenanceTag(s.Provenance);
+        var meta = string.IsNullOrWhiteSpace(s.SourceUrl)
+            ? $"[{tag} | {s.AppVersion} | {s.LastVerifiedDate}]"
+            : $"[{tag} | {s.AppVersion} | {s.LastVerifiedDate} | {s.SourceUrl}]";
+        return $"## [Workflow: {s.WorkflowName}]\nProvenance: {meta}\n{s.Body}";
+    }
+
+    private static string FormatProvenanceTag(MemoryProvenance provenance) => provenance switch
+    {
+        MemoryProvenance.VerifiedPc => "VERIFIED-PC",
+        MemoryProvenance.Researched => "RESEARCHED",
+        MemoryProvenance.Stale => "STALE",
+        _ => "INFERRED"
+    };
 
     private static string EscapeMetadataField(string? value)
     {
