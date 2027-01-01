@@ -200,3 +200,64 @@ public static class OverlayFontSizeParser
         return defaultSize;
     }
 }
+
+public readonly record struct OverlayDipPoint(double X, double Y);
+
+public readonly record struct OverlayDipRect(double X, double Y, double Width, double Height)
+{
+    public double Right => X + Width;
+    public double Bottom => Y + Height;
+}
+
+public enum OverlayCursorOwner
+{
+    None,
+    Pilot,
+    Intent
+}
+
+/// <summary>
+/// Pure coordinate math for a single spanning PerMonitorV2 overlay Window.
+/// Converts physical screen pixels to overlay-relative Canvas DIPs by subtracting
+/// the overlay window's physical top-left origin in double precision (avoiding Int32 overflow)
+/// and applying the window's own TransformFromDevice scale (never dividing by a secondary monitor's DPI directly).
+/// </summary>
+public static class OverlayCoordinateMath
+{
+    public static OverlayDipPoint PhysicalPointToOverlayDip(
+        int physX,
+        int physY,
+        int windowPhysOriginX,
+        int windowPhysOriginY,
+        double windowScaleX,
+        double windowScaleY) =>
+        new((((double)physX - windowPhysOriginX) * windowScaleX),
+            (((double)physY - windowPhysOriginY) * windowScaleY));
+
+    public static OverlayDipRect PhysicalRectToOverlayDip(
+        int physX,
+        int physY,
+        int physWidth,
+        int physHeight,
+        int windowPhysOriginX,
+        int windowPhysOriginY,
+        double windowScaleX,
+        double windowScaleY,
+        double minWidth = 0,
+        double minHeight = 0) =>
+        new((((double)physX - windowPhysOriginX) * windowScaleX),
+            (((double)physY - windowPhysOriginY) * windowScaleY),
+            Math.Max(minWidth, (double)physWidth * windowScaleX),
+            Math.Max(minHeight, (double)physHeight * windowScaleY));
+
+    public static OverlayDipPoint ClampToCanvas(
+        double dipX,
+        double dipY,
+        double itemWidth,
+        double itemHeight,
+        double canvasWidth,
+        double canvasHeight,
+        double margin = 12.0) =>
+        new(Math.Clamp(dipX, margin, Math.Max(margin, canvasWidth - itemWidth - margin)),
+            Math.Clamp(dipY, margin, Math.Max(margin, canvasHeight - itemHeight - margin)));
+}

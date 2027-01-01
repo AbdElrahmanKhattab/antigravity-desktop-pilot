@@ -94,6 +94,17 @@ public sealed class SensitiveSessionTests
         }, scope);
         Assert.True(arabicSend.Allowed);
         Assert.True(arabicSend.RequiresConfirmation);
+
+        foreach (var attached in new[] { "احذفه", "ارسلها", "تأكيدها" })
+        {
+            var res = policy.ValidateSensitiveToolCall("act", new JsonObject
+            {
+                ["window"] = 500,
+                ["steps"] = new JsonArray(new JsonObject { ["kind"] = "click", ["target"] = attached })
+            }, scope);
+            Assert.True(res.Allowed);
+            Assert.True(res.RequiresConfirmation);
+        }
     }
 
     private sealed class HostileNexusBackend : IMcpBackend

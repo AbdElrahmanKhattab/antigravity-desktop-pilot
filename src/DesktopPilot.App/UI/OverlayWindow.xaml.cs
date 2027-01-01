@@ -24,6 +24,29 @@ public partial class OverlayWindow : Window
     private const int HTTRANSPARENT = -1;
     private const uint WDA_EXCLUDEFROMCAPTURE = 0x00000011;
     private const int VK_ESCAPE = 0x1B;
+    private const int SM_XVIRTUALSCREEN = 76;
+    private const int SM_YVIRTUALSCREEN = 77;
+    private const int SM_CXVIRTUALSCREEN = 78;
+    private const int SM_CYVIRTUALSCREEN = 79;
+    private const uint MONITOR_DEFAULTTONEAREST = 0x00000002;
+    private const uint SWP_NOZORDER = 0x0004;
+    private const uint SWP_NOACTIVATE = 0x0010;
+    private const uint SWP_NOOWNERZORDER = 0x0200;
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct POINT { public int X; public int Y; }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct RECT { public int Left; public int Top; public int Right; public int Bottom; }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct MONITORINFO
+    {
+        public int cbSize;
+        public RECT rcMonitor;
+        public RECT rcWork;
+        public uint dwFlags;
+    }
 
     [DllImport("user32.dll", SetLastError = true)]
     private static extern int GetWindowLong(IntPtr hWnd, int nIndex);
@@ -36,6 +59,21 @@ public partial class OverlayWindow : Window
 
     [DllImport("user32.dll")]
     private static extern short GetAsyncKeyState(int vKey);
+
+    [DllImport("user32.dll")]
+    private static extern int GetSystemMetrics(int nIndex);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern bool GetWindowRect(IntPtr hWnd, out RECT lpRect);
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr MonitorFromPoint(POINT pt, uint dwFlags);
+
+    [DllImport("user32.dll", EntryPoint = "GetMonitorInfoW", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern bool GetMonitorInfo(IntPtr hMonitor, ref MONITORINFO lpmi);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter, int X, int Y, int cx, int cy, uint uFlags);
 
     private readonly DispatcherTimer _intentAutoHideTimer;
     private readonly DispatcherTimer _messageAutoHideTimer;
@@ -61,6 +99,12 @@ public partial class OverlayWindow : Window
     private int _typewriterIndex;
     private int _typewriterCharsPerTick = 1;
     private ScreenWriteCommand? _activeScreenCmd;
+    private ScopeRect? _activeScopeRect;
+    private PilotCursorCommand? _lastCursorCmd;
+    private OverlayIntent? _activeIntent;
+    private OverlayCursorOwner _cursorOwner = OverlayCursorOwner.None;
+    private HwndSource? _hwndSource;
+    private bool _displayEventsSubscribed;
 
     private double _cursorDipX = double.NaN;
     private double _cursorDipY = double.NaN;
@@ -115,7 +159,201 @@ public partial class OverlayWindow : Window
         var exStyle = GetWindowLong(hwnd, GWL_EXSTYLE);
         SetWindowLong(hwnd, GWL_EXSTYLE, exStyle | WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW);
         CaptureExcluded = SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE);
-        HwndSource.FromHwnd(hwnd)?.AddHook(WndProc);
+        _hwndSource = HwndSource.FromHwnd(hwnd);
+        _hwndSource?.AddHook(WndProc);
+        if (!_displayEventsSubscribed)
+        {
+            Microsoft.Win32.SystemEvents.DisplaySettingsChanged += OnDisplaySettingsChanged;
+            _displayEventsSubscribed = true;
+        }
+    }
+
+    protected override void OnDpiChanged(DpiScale oldDpi, DpiScale newDpi)
+    {
+        base.OnDpiChanged(oldDpi, newDpi);
+        if (Dispatcher.HasShutdownStarted || Dispatcher.HasShutdownFinished)
+            return;
+        // Defer until WPF finishes applying the DPI-change window rect and final TransformFromDevice scale.
+        Dispatcher.BeginInvoke(DispatcherPriority.Loaded, RefreshVirtualScreenBounds);
+    }
+
+    private void OnDisplaySettingsChanged(object? sender, EventArgs e)
+    {
+        if (Dispatcher.HasShutdownStarted || Dispatcher.HasShutdownFinished)
+            return;
+        Dispatcher.BeginInvoke(RefreshVirtualScreenBounds);
+    }
+
+    public void RefreshVirtualScreenBounds()
+    {
+        if (Dispatcher.HasShutdownStarted || Dispatcher.HasShutdownFinished)
+            return;
+        if (!Dispatcher.CheckAccess())
+        {
+            Dispatcher.BeginInvoke(RefreshVirtualScreenBounds);
+            return;
+        }
+
+        int vx = GetSystemMetrics(SM_XVIRTUALSCREEN);
+        int vy = GetSystemMetrics(SM_YVIRTUALSCREEN);
+        int vw = GetSystemMetrics(SM_CXVIRTUALSCREEN);
+        int vh = GetSystemMetrics(SM_CYVIRTUALSCREEN);
+        var hwnd = new WindowInteropHelper(this).Handle;
+        if (hwnd != IntPtr.Zero && vw > 0 && vh > 0)
+        {
+            // Apply physical virtual-screen bounds directly so live DPI scale changes never drift.
+            SetWindowPos(hwnd, IntPtr.Zero, vx, vy, vw, vh, SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
+        }
+        else if (vw > 0 && vh > 0)
+        {
+            var (sx, sy) = GetDpiScale();
+            Left = vx * sx;
+            Top = vy * sy;
+            Width = vw * sx;
+            Height = vh * sy;
+        }
+        UpdateLayout();
+
+        if (_activeScopeRect is { IsValid: true } scopeRect)
+        {
+            ApplyScopeBorder(scopeRect);
+        }
+
+        if (TopStatusPillBorder.Visibility == Visibility.Visible)
+        {
+            PositionTopStatusPill();
+        }
+
+        var (originX, originY) = GetWindowPhysicalOrigin();
+        var (scaleX, scaleY) = GetDpiScale();
+        double canvasW = ActualWidth > 0 ? ActualWidth : (vw > 0 ? vw * scaleX : Width);
+        double canvasH = ActualHeight > 0 ? ActualHeight : (vh > 0 ? vh * scaleY : Height);
+
+        // Reproject a still-visible TargetBox from _activeIntent regardless of cursor ownership.
+        if (_activeIntent is { } visibleIntent && TargetBox.Visibility == Visibility.Visible)
+        {
+            var box = OverlayCoordinateMath.PhysicalRectToOverlayDip(
+                visibleIntent.X, visibleIntent.Y, visibleIntent.Width, visibleIntent.Height,
+                originX, originY, scaleX, scaleY,
+                minWidth: 28, minHeight: 22);
+            var accentHex = PilotOverlayTheme.AccentHex(visibleIntent.Mood);
+            var accent = ParseWpfColor(accentHex, "#38BDF8");
+            UpdateTargetLockBrackets(box.Width, box.Height, accent, new SolidColorBrush(accent));
+            Canvas.SetLeft(TargetBox, box.X);
+            Canvas.SetTop(TargetBox, box.Y);
+        }
+
+        if (_cursorOwner == OverlayCursorOwner.Pilot && _cursorPinnedByPilot && _lastCursorCmd is { } cursorCmd)
+        {
+            // Stop active flight/orbit animations so the next timer tick cannot overwrite the refreshed position.
+            StopActiveCursorAnimations();
+            var dipPt = OverlayCoordinateMath.PhysicalPointToOverlayDip(cursorCmd.X, cursorCmd.Y, originX, originY, scaleX, scaleY);
+            var clamped = OverlayCoordinateMath.ClampToCanvas(dipPt.X, dipPt.Y, 20, 20, canvasW, canvasH, margin: 4);
+            _cursorDipX = clamped.X;
+            _cursorDipY = clamped.Y;
+            Canvas.SetLeft(PilotCursorGroup, clamped.X);
+            Canvas.SetTop(PilotCursorGroup, clamped.Y);
+        }
+        else if (_cursorOwner == OverlayCursorOwner.Intent && _activeIntent is { } intent)
+        {
+            StopActiveCursorAnimations();
+            var box = OverlayCoordinateMath.PhysicalRectToOverlayDip(
+                intent.X, intent.Y, intent.Width, intent.Height,
+                originX, originY, scaleX, scaleY,
+                minWidth: 28, minHeight: 22);
+
+            if (PilotCursorGroup.Visibility == Visibility.Visible)
+            {
+                double endX = box.X + box.Width / 2.0;
+                double endY = box.Y + box.Height / 2.0;
+                _cursorDipX = endX;
+                _cursorDipY = endY;
+                Canvas.SetLeft(PilotCursorGroup, endX);
+                Canvas.SetTop(PilotCursorGroup, endY);
+            }
+        }
+        else if (_cursorOwner == OverlayCursorOwner.None && PilotCursorGroup.Visibility == Visibility.Visible)
+        {
+            // Reproject the default thinking cursor shown by ShowCursorThinking onto the updated primary WorkArea.
+            StopActiveCursorAnimations();
+            var primaryWa = GetMonitorWorkAreaInOverlayDip(0, 0, originX, originY, scaleX, scaleY);
+            _cursorDipX = primaryWa.X + primaryWa.Width * 0.52;
+            _cursorDipY = primaryWa.Y + primaryWa.Height * 0.34;
+            Canvas.SetLeft(PilotCursorGroup, _cursorDipX);
+            Canvas.SetTop(PilotCursorGroup, _cursorDipY);
+        }
+
+        if (_activeScreenCmd is not null && ScreenMessageBorder.Visibility == Visibility.Visible)
+        {
+            PositionScreenMessage(_activeScreenCmd);
+        }
+    }
+
+    private void StopActiveCursorAnimations()
+    {
+        _flightTimer.Stop();
+        _activeFlight = null;
+        _flightSw = null;
+        _circleOrbitTimer.Stop();
+        _trailBuffer.Clear();
+        CursorTrailCanvas.Children.Clear();
+    }
+
+    protected override void OnClosed(EventArgs e)
+    {
+        if (_displayEventsSubscribed)
+        {
+            Microsoft.Win32.SystemEvents.DisplaySettingsChanged -= OnDisplaySettingsChanged;
+            _displayEventsSubscribed = false;
+        }
+        _hwndSource?.RemoveHook(WndProc);
+        _hwndSource = null;
+
+        _intentAutoHideTimer.Stop();
+        _messageAutoHideTimer.Stop();
+        _cursorAutoHideTimer.Stop();
+        _typewriterTimer.Stop();
+        _circleOrbitTimer.Stop();
+        _flightTimer.Stop();
+        _topPillTimer.Stop();
+        _escPollTimer.Stop();
+        base.OnClosed(e);
+    }
+
+    private (int OriginX, int OriginY) GetWindowPhysicalOrigin()
+    {
+        var hwnd = new WindowInteropHelper(this).Handle;
+        if (hwnd != IntPtr.Zero && GetWindowRect(hwnd, out var rect))
+            return (rect.Left, rect.Top);
+        return (GetSystemMetrics(SM_XVIRTUALSCREEN), GetSystemMetrics(SM_YVIRTUALSCREEN));
+    }
+
+    private OverlayDipRect GetMonitorWorkAreaInOverlayDip(int? refPhysX, int? refPhysY, int windowPhysOriginX, int windowPhysOriginY, double scaleX, double scaleY)
+    {
+        if (refPhysX.HasValue && refPhysY.HasValue)
+        {
+            var pt = new POINT { X = refPhysX.Value, Y = refPhysY.Value };
+            var hMon = MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST);
+            if (hMon != IntPtr.Zero)
+            {
+                var mi = new MONITORINFO { cbSize = Marshal.SizeOf<MONITORINFO>() };
+                if (GetMonitorInfo(hMon, ref mi))
+                {
+                    return OverlayCoordinateMath.PhysicalRectToOverlayDip(
+                        mi.rcWork.Left,
+                        mi.rcWork.Top,
+                        mi.rcWork.Right - mi.rcWork.Left,
+                        mi.rcWork.Bottom - mi.rcWork.Top,
+                        windowPhysOriginX,
+                        windowPhysOriginY,
+                        scaleX,
+                        scaleY);
+                }
+            }
+        }
+
+        var wa = SystemParameters.WorkArea;
+        return new OverlayDipRect(wa.Left - Left, wa.Top - Top, wa.Width, wa.Height);
     }
 
     private IntPtr WndProc(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
@@ -198,11 +436,7 @@ public partial class OverlayWindow : Window
             TopPillStatusText.Text = statusText;
             TopPillEscBadge.Visibility = showEscHint ? Visibility.Visible : Visibility.Collapsed;
 
-            var wa = SystemParameters.WorkArea;
-            double leftPos = (wa.Left - Left) + (wa.Width - TopStatusPillBorder.Width) / 2.0;
-            double topPos = (wa.Top - Top) + 14;
-            Canvas.SetLeft(TopStatusPillBorder, Math.Max(8, leftPos));
-            Canvas.SetTop(TopStatusPillBorder, Math.Max(8, topPos));
+            PositionTopStatusPill();
 
             if (TopStatusPillBorder.Visibility != Visibility.Visible)
             {
@@ -222,6 +456,17 @@ public partial class OverlayWindow : Window
             _topPillSw = null;
             TopStatusPillBorder.Visibility = Visibility.Collapsed;
         });
+    }
+
+    private void PositionTopStatusPill()
+    {
+        var (originX, originY) = GetWindowPhysicalOrigin();
+        var (scaleX, scaleY) = GetDpiScale();
+        var wa = GetMonitorWorkAreaInOverlayDip(0, 0, originX, originY, scaleX, scaleY);
+        double leftPos = wa.X + (wa.Width - TopStatusPillBorder.Width) / 2.0;
+        double topPos = wa.Y + 14;
+        Canvas.SetLeft(TopStatusPillBorder, Math.Max(8, leftPos));
+        Canvas.SetTop(TopStatusPillBorder, Math.Max(8, topPos));
     }
 
     private void OnTopPillTick(object? sender, EventArgs e)
@@ -249,9 +494,11 @@ public partial class OverlayWindow : Window
 
             if (double.IsNaN(_cursorDipX) || double.IsNaN(_cursorDipY))
             {
-                var wa = SystemParameters.WorkArea;
-                _cursorDipX = (wa.Left - Left) + wa.Width * 0.52;
-                _cursorDipY = (wa.Top - Top) + wa.Height * 0.34;
+                var (originX, originY) = GetWindowPhysicalOrigin();
+                var (scaleX, scaleY) = GetDpiScale();
+                var wa = GetMonitorWorkAreaInOverlayDip(0, 0, originX, originY, scaleX, scaleY);
+                _cursorDipX = wa.X + wa.Width * 0.52;
+                _cursorDipY = wa.Y + wa.Height * 0.34;
                 Canvas.SetLeft(PilotCursorGroup, _cursorDipX);
                 Canvas.SetTop(PilotCursorGroup, _cursorDipY);
             }
@@ -279,12 +526,23 @@ public partial class OverlayWindow : Window
     public void ShowIntent(OverlayIntent intent)
     {
         if (!IsVisible) Show();
-        var (scaleX, scaleY) = GetDpiScale();
+        // Intent takes ownership of the cursor; invalidate any superseded pilot_cursor target.
+        _activeIntent = intent;
+        _cursorOwner = OverlayCursorOwner.Intent;
+        _cursorPinnedByPilot = false;
+        _lastCursorCmd = null;
 
-        var relX = (intent.X * scaleX) - Left;
-        var relY = (intent.Y * scaleY) - Top;
-        var dipW = Math.Max(28, intent.Width * scaleX);
-        var dipH = Math.Max(22, intent.Height * scaleY);
+        var (originX, originY) = GetWindowPhysicalOrigin();
+        var (scaleX, scaleY) = GetDpiScale();
+        var box = OverlayCoordinateMath.PhysicalRectToOverlayDip(
+            intent.X, intent.Y, intent.Width, intent.Height,
+            originX, originY, scaleX, scaleY,
+            minWidth: 28, minHeight: 22);
+
+        var relX = box.X;
+        var relY = box.Y;
+        var dipW = box.Width;
+        var dipH = box.Height;
 
         var accentHex = PilotOverlayTheme.AccentHex(intent.Mood);
         var accent = ParseWpfColor(accentHex, "#38BDF8");
@@ -684,10 +942,14 @@ public partial class OverlayWindow : Window
 
     private void PositionScreenMessage(ScreenWriteCommand cmd)
     {
+        var (originX, originY) = GetWindowPhysicalOrigin();
         var (scaleX, scaleY) = GetDpiScale();
-        var wa = SystemParameters.WorkArea;
-        double waLeft = wa.Left - Left;
-        double waTop = wa.Top - Top;
+
+        int? refPhysX = cmd.X ?? _lastCursorCmd?.X;
+        int? refPhysY = cmd.Y ?? _lastCursorCmd?.Y;
+        var wa = GetMonitorWorkAreaInOverlayDip(refPhysX, refPhysY, originX, originY, scaleX, scaleY);
+        double waLeft = wa.X;
+        double waTop = wa.Y;
         double waW = wa.Width;
         double waH = wa.Height;
 
@@ -700,8 +962,9 @@ public partial class OverlayWindow : Window
 
         if (cmd.X.HasValue && cmd.Y.HasValue)
         {
-            leftPos = (cmd.X.Value * scaleX) - Left - (w / 2.0);
-            topPos = (cmd.Y.Value * scaleY) - Top - (h / 2.0);
+            var pt = OverlayCoordinateMath.PhysicalPointToOverlayDip(cmd.X.Value, cmd.Y.Value, originX, originY, scaleX, scaleY);
+            leftPos = pt.X - (w / 2.0);
+            topPos = pt.Y - (h / 2.0);
         }
         else if (cmd.Position == "near_cursor" && !double.IsNaN(_cursorDipX) && !double.IsNaN(_cursorDipY))
         {
@@ -725,11 +988,9 @@ public partial class OverlayWindow : Window
             };
         }
 
-        leftPos = Math.Clamp(leftPos, 12, Math.Max(12, Width - w - 12));
-        topPos = Math.Clamp(topPos, 12, Math.Max(12, Height - h - 12));
-
-        Canvas.SetLeft(ScreenMessageBorder, leftPos);
-        Canvas.SetTop(ScreenMessageBorder, topPos);
+        var clamped = OverlayCoordinateMath.ClampToCanvas(leftPos, topPos, w, h, Width, Height, margin: 12);
+        Canvas.SetLeft(ScreenMessageBorder, clamped.X);
+        Canvas.SetTop(ScreenMessageBorder, clamped.Y);
     }
 
     public void ClearScreenMessage(bool includeCursor = false)
@@ -760,10 +1021,16 @@ public partial class OverlayWindow : Window
             }
 
             if (!IsVisible) Show();
+            var (originX, originY) = GetWindowPhysicalOrigin();
             var (scaleX, scaleY) = GetDpiScale();
-            double targetDipX = Math.Clamp((cmd.X * scaleX) - Left, 4, Math.Max(4, Width - 24));
-            double targetDipY = Math.Clamp((cmd.Y * scaleY) - Top, 4, Math.Max(4, Height - 24));
+            var dipPt = OverlayCoordinateMath.PhysicalPointToOverlayDip(cmd.X, cmd.Y, originX, originY, scaleX, scaleY);
+            var clamped = OverlayCoordinateMath.ClampToCanvas(dipPt.X, dipPt.Y, 20, 20, Width, Height, margin: 4);
+            double targetDipX = clamped.X;
+            double targetDipY = clamped.Y;
 
+            // Keep _activeIntent intact so a still-visible TargetBox still repositions on display changes.
+            _cursorOwner = OverlayCursorOwner.Pilot;
+            _lastCursorCmd = cmd;
             _cursorPinnedByPilot = true;
             bool ripple = cmd.Action is "point" or "click" or "circle";
             ApplyCursorAppearance(cmd.Color, CursorShape.Arrow, showThinkingRing: false);
@@ -817,6 +1084,9 @@ public partial class OverlayWindow : Window
             _circleOrbitTimer.Stop();
             _cursorAutoHideTimer.Stop();
             _cursorPinnedByPilot = false;
+            _lastCursorCmd = null;
+            if (_cursorOwner == OverlayCursorOwner.Pilot)
+                _cursorOwner = OverlayCursorOwner.None;
             _trailBuffer.Clear();
             CursorTrailCanvas.Children.Clear();
             ThinkingRingRotate.BeginAnimation(RotateTransform.AngleProperty, null);
@@ -832,26 +1102,41 @@ public partial class OverlayWindow : Window
         {
             if (rect is not { IsValid: true } r)
             {
+                _activeScopeRect = null;
                 ScopeBorder.Visibility = Visibility.Collapsed;
                 return;
             }
 
+            _activeScopeRect = r;
             if (!IsVisible) Show();
-            var (scaleX, scaleY) = GetDpiScale();
-
-            Canvas.SetLeft(ScopeBorder, (r.X * scaleX) - Left);
-            Canvas.SetTop(ScopeBorder, (r.Y * scaleY) - Top);
-            ScopeBorder.Width = Math.Max(32, r.Width * scaleX);
-            ScopeBorder.Height = Math.Max(28, r.Height * scaleY);
-            ScopeBorder.Visibility = Visibility.Visible;
+            ApplyScopeBorder(r);
         });
+    }
+
+    private void ApplyScopeBorder(ScopeRect r)
+    {
+        var (originX, originY) = GetWindowPhysicalOrigin();
+        var (scaleX, scaleY) = GetDpiScale();
+        var dipRect = OverlayCoordinateMath.PhysicalRectToOverlayDip(
+            r.X, r.Y, r.Width, r.Height,
+            originX, originY, scaleX, scaleY,
+            minWidth: 32, minHeight: 28);
+
+        Canvas.SetLeft(ScopeBorder, dipRect.X);
+        Canvas.SetTop(ScopeBorder, dipRect.Y);
+        ScopeBorder.Width = dipRect.Width;
+        ScopeBorder.Height = dipRect.Height;
+        ScopeBorder.Visibility = Visibility.Visible;
     }
 
     private void ClearIntentOnly()
     {
         _intentAutoHideTimer.Stop();
+        _activeIntent = null;
         TargetBox.Visibility = Visibility.Collapsed;
         IntentBadge.Visibility = Visibility.Collapsed;
+        if (_cursorOwner == OverlayCursorOwner.Intent)
+            _cursorOwner = OverlayCursorOwner.None;
         if (!_cursorPinnedByPilot)
         {
             _flightTimer.Stop();

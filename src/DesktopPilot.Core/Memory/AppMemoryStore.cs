@@ -21,9 +21,17 @@ public sealed record AppMemorySection(
 
 public sealed class AppMemoryStore
 {
+    private static readonly TimeSpan RegexTimeout = TimeSpan.FromMilliseconds(100);
+
     private static readonly Regex SecretPattern = new(
         @"(AIza[0-9A-Za-z\-_]{20,}|sk-[0-9A-Za-z]{20,}|Bearer\s+[0-9A-Za-z\-_.]{16,}|password\s*[:=]\s*\S+)",
-        RegexOptions.IgnoreCase | RegexOptions.Compiled);
+        RegexOptions.IgnoreCase | RegexOptions.Compiled,
+        RegexTimeout);
+
+    private static readonly Regex DatePattern = new(
+        @"^\d{4}-\d{2}-\d{2}$",
+        RegexOptions.Compiled,
+        RegexTimeout);
 
     private readonly string _rootDir;
 
@@ -197,25 +205,41 @@ public sealed class AppMemoryStore
         var sb = new StringBuilder();
         foreach (var sec in ranked)
         {
-            var block = FormatSection(sec);
+            var block = FormatSectionForPresentation(sec);
             if (sb.Length + block.Length > maxChars) break;
             sb.AppendLine(block);
         }
         return sb.ToString().Trim();
     }
 
+    private static readonly HashSet<string> ProvenanceTags = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "VERIFIED-PC", "RESEARCHED", "INFERRED", "STALE"
+    };
+
+    private static readonly HashSet<string> PlaceholderVersions = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "", "unknown", "win11", "desktop", "1.x"
+    };
+
     public int MarkStaleIfVersionChanged(string appName, string currentVersion)
     {
         var path = GetAppFilePath(appName);
-        if (!File.Exists(path)) return 0;
+        if (!File.Exists(path) || string.IsNullOrWhiteSpace(currentVersion)) return 0;
+
+        var normCurrent = NormalizeVersionForCompare(currentVersion);
+        if (PlaceholderVersions.Contains(normCurrent)) return 0;
 
         var sections = ParseSections(File.ReadAllText(path));
         int changed = 0;
         for (int i = 0; i < sections.Count; i++)
         {
             var s = sections[i];
-            if (s.Provenance == MemoryProvenance.VerifiedPc &&
-                !string.Equals(s.AppVersion, currentVersion, StringComparison.OrdinalIgnoreCase))
+            if (s.Provenance != MemoryProvenance.VerifiedPc) continue;
+            var stored = (s.AppVersion ?? "").Trim();
+            if (PlaceholderVersions.Contains(stored)) continue;
+
+            if (!string.Equals(NormalizeVersionForCompare(stored), normCurrent, StringComparison.OrdinalIgnoreCase))
             {
                 sections[i] = s with { Provenance = MemoryProvenance.Stale };
                 changed++;
@@ -225,16 +249,29 @@ public sealed class AppMemoryStore
         return changed;
     }
 
+    private static string NormalizeVersionForCompare(string version)
+    {
+        var trimmed = (version ?? "").Trim();
+        if (trimmed.Length > 1 && (trimmed[0] == 'v' || trimmed[0] == 'V') && char.IsDigit(trimmed[1]))
+            return trimmed[1..];
+        return trimmed;
+    }
+
+    private const string EncodedFormatMarker = "<!-- format: v2 -->";
+
     public static List<AppMemorySection> ParseSections(string markdown)
     {
         var result = new List<AppMemorySection>();
         var lines = markdown.Split(["\r\n", "\n"], StringSplitOptions.None);
+        bool isEncodedV2 = lines.Any(l => string.Equals(l.Trim(), EncodedFormatMarker, StringComparison.OrdinalIgnoreCase));
         string? wf = null;
         var prov = MemoryProvenance.Inferred;
         string ver = "unknown";
         string date = "";
         string? src = null;
         var body = new StringBuilder();
+
+        string Decode(string raw) => isEncodedV2 ? UnescapeMetadataField(raw) : raw;
 
         void Flush()
         {
@@ -260,17 +297,51 @@ public sealed class AppMemoryStore
             }
             else if (wf is not null && line.StartsWith("Provenance:", StringComparison.OrdinalIgnoreCase))
             {
-                if (line.Contains("STALE", StringComparison.OrdinalIgnoreCase)) prov = MemoryProvenance.Stale;
-                else if (line.Contains("VERIFIED-PC", StringComparison.OrdinalIgnoreCase)) prov = MemoryProvenance.VerifiedPc;
-                else if (line.Contains("RESEARCHED", StringComparison.OrdinalIgnoreCase)) prov = MemoryProvenance.Researched;
-                else prov = MemoryProvenance.Inferred;
+                var meta = line["Provenance:".Length..].Trim();
+                if (meta.StartsWith('[')) meta = meta[1..];
+                if (meta.EndsWith(']')) meta = meta[..^1];
 
-                var parts = line.Split('|', StringSplitOptions.TrimEntries);
-                foreach (var p in parts)
+                var parts = meta.Split('|', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
+                if (parts.Length > 0)
                 {
-                    if (p.StartsWith("v", StringComparison.OrdinalIgnoreCase)) ver = p;
-                    else if (Regex.IsMatch(p, @"^\d{4}-\d{2}-\d{2}$")) date = p;
-                    else if (p.StartsWith("http", StringComparison.OrdinalIgnoreCase)) src = p;
+                    prov = parts[0].ToUpperInvariant() switch
+                    {
+                        "STALE" => MemoryProvenance.Stale,
+                        "VERIFIED-PC" => MemoryProvenance.VerifiedPc,
+                        "RESEARCHED" => MemoryProvenance.Researched,
+                        _ => MemoryProvenance.Inferred
+                    };
+                }
+
+                if (parts.Length >= 3 && DatePattern.IsMatch(Decode(parts[2])))
+                {
+                    // Positional layout: [TAG | VERSION | DATE (| URL)]
+                    var rawVer = Decode(parts[1]);
+                    if (!string.IsNullOrWhiteSpace(rawVer) && !ProvenanceTags.Contains(rawVer))
+                        ver = rawVer;
+                    date = Decode(parts[2]);
+                    if (parts.Length >= 4)
+                    {
+                        var rawUrl = Decode(parts[3]);
+                        if (!string.IsNullOrWhiteSpace(rawUrl))
+                            src = rawUrl;
+                    }
+                }
+                else
+                {
+                    for (int idx = 1; idx < parts.Length; idx++)
+                    {
+                        var p = Decode(parts[idx]);
+                        if (ProvenanceTags.Contains(p)) continue;
+
+                        if (DatePattern.IsMatch(p))
+                            date = p;
+                        else if (p.StartsWith("http://", StringComparison.OrdinalIgnoreCase) ||
+                                 p.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
+                            src = p;
+                        else if (!string.IsNullOrWhiteSpace(p))
+                            ver = p;
+                    }
                 }
             }
             else if (wf is not null)
@@ -286,28 +357,77 @@ public sealed class AppMemoryStore
     {
         var sb = new StringBuilder();
         sb.AppendLine($"# App Memory: {appName}");
+        sb.AppendLine(EncodedFormatMarker);
         sb.AppendLine();
         foreach (var sec in sections)
         {
-            sb.AppendLine(FormatSection(sec));
+            sb.AppendLine(FormatSectionForStorage(sec));
             sb.AppendLine();
         }
         File.WriteAllText(path, sb.ToString());
     }
 
-    private static string FormatSection(AppMemorySection s)
+    private static string FormatSectionForStorage(AppMemorySection s)
     {
-        var tag = s.Provenance switch
-        {
-            MemoryProvenance.VerifiedPc => "VERIFIED-PC",
-            MemoryProvenance.Researched => "RESEARCHED",
-            MemoryProvenance.Stale => "STALE",
-            _ => "INFERRED"
-        };
+        var tag = FormatProvenanceTag(s.Provenance);
+        var encVer = EscapeMetadataField(s.AppVersion);
+        var encDate = EscapeMetadataField(s.LastVerifiedDate);
+        var meta = string.IsNullOrWhiteSpace(s.SourceUrl)
+            ? $"[{tag} | {encVer} | {encDate}]"
+            : $"[{tag} | {encVer} | {encDate} | {EscapeMetadataField(s.SourceUrl)}]";
+        return $"## [Workflow: {s.WorkflowName}]\nProvenance: {meta}\n{s.Body}";
+    }
+
+    private static string FormatSectionForPresentation(AppMemorySection s)
+    {
+        var tag = FormatProvenanceTag(s.Provenance);
         var meta = string.IsNullOrWhiteSpace(s.SourceUrl)
             ? $"[{tag} | {s.AppVersion} | {s.LastVerifiedDate}]"
             : $"[{tag} | {s.AppVersion} | {s.LastVerifiedDate} | {s.SourceUrl}]";
         return $"## [Workflow: {s.WorkflowName}]\nProvenance: {meta}\n{s.Body}";
+    }
+
+    private static string FormatProvenanceTag(MemoryProvenance provenance) => provenance switch
+    {
+        MemoryProvenance.VerifiedPc => "VERIFIED-PC",
+        MemoryProvenance.Researched => "RESEARCHED",
+        MemoryProvenance.Stale => "STALE",
+        _ => "INFERRED"
+    };
+
+    private static string EscapeMetadataField(string? value)
+    {
+        if (string.IsNullOrEmpty(value)) return "";
+        return value.Replace("%", "%25", StringComparison.Ordinal)
+                    .Replace("|", "%7C", StringComparison.Ordinal);
+    }
+
+    private static string UnescapeMetadataField(string value)
+    {
+        if (string.IsNullOrEmpty(value) || !value.Contains('%', StringComparison.Ordinal))
+            return value;
+        var sb = new StringBuilder(value.Length);
+        for (int i = 0; i < value.Length; i++)
+        {
+            if (value[i] == '%' && i + 2 < value.Length)
+            {
+                var seq = value.AsSpan(i + 1, 2);
+                if (seq.Equals("7C", StringComparison.OrdinalIgnoreCase))
+                {
+                    sb.Append('|');
+                    i += 2;
+                    continue;
+                }
+                if (seq.Equals("25", StringComparison.Ordinal))
+                {
+                    sb.Append('%');
+                    i += 2;
+                    continue;
+                }
+            }
+            sb.Append(value[i]);
+        }
+        return sb.ToString();
     }
 
     private static string SanitizeName(string raw) =>

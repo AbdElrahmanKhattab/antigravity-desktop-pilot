@@ -4,6 +4,7 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using DesktopPilot.Core.Memory;
+using DesktopPilot.Core.Safety;
 
 namespace DesktopPilot.Core.Acp;
 
@@ -69,12 +70,13 @@ public sealed class AcpSessionClient : IAsyncDisposable
     private readonly string _agyPath;
     private readonly string _workspaceDir;
     private readonly AppMemoryStore _memory;
-    private readonly ConcurrentDictionary<long, TaskCompletionSource<JsonObject>> _pending = new();
+    private readonly ConcurrentDictionary<long, (long ProcessGeneration, TaskCompletionSource<JsonObject> Tcs)> _pending = new();
     private readonly SemaphoreSlim _writeLock = new(1, 1);
     private Process? _process;
     private StreamWriter? _stdin;
     private Task? _readLoop;
     private long _nextId = 1;
+    private long _processGeneration;
 
     public string? SessionId { get; private set; }
     public string ActiveModel { get; private set; } = DefaultModel;
@@ -151,13 +153,17 @@ public sealed class AcpSessionClient : IAsyncDisposable
             WorkingDirectory = _workspaceDir
         };
 
-        _process = Process.Start(psi) ?? throw new InvalidOperationException("Failed to launch agy.exe acp.");
-        _stdin = _process.StandardInput;
-        _readLoop = Task.Run(() => ReadLoopAsync(_process.StandardOutput, ct), ct);
+        var proc = Process.Start(psi) ?? throw new InvalidOperationException("Failed to launch agy.exe acp.");
+        _process = proc;
+        _stdin = proc.StandardInput;
+        var stdoutReader = proc.StandardOutput;
+        var stderrReader = proc.StandardError;
+        var procGen = Interlocked.Increment(ref _processGeneration);
+        _readLoop = Task.Run(() => ReadLoopAsync(stdoutReader, procGen, ct), ct);
         _ = Task.Run(async () =>
         {
-            while (!_process.StandardError.EndOfStream)
-                await _process.StandardError.ReadLineAsync();
+            while (!stderrReader.EndOfStream)
+                await stderrReader.ReadLineAsync();
         });
 
         await CallAsync("initialize", new JsonObject
@@ -304,8 +310,9 @@ public sealed class AcpSessionClient : IAsyncDisposable
     private async Task<JsonObject> CallAsync(string method, JsonObject @params, CancellationToken ct)
     {
         var id = Interlocked.Increment(ref _nextId);
+        var procGen = Volatile.Read(ref _processGeneration);
         var tcs = new TaskCompletionSource<JsonObject>(TaskCreationOptions.RunContinuationsAsynchronously);
-        _pending[id] = tcs;
+        _pending[id] = (procGen, tcs);
 
         var req = new JsonObject
         {
@@ -321,68 +328,86 @@ public sealed class AcpSessionClient : IAsyncDisposable
         return await tcs.Task;
     }
 
-    private async Task ReadLoopAsync(StreamReader reader, CancellationToken ct)
+    private async Task ReadLoopAsync(StreamReader reader, long processGeneration, CancellationToken ct)
     {
-        while (!ct.IsCancellationRequested)
+        try
         {
-            string? line;
-            try
+            while (!ct.IsCancellationRequested)
             {
-                line = await reader.ReadLineAsync(ct);
-            }
-            catch (OperationCanceledException) { break; }
-            catch (Exception ex)
-            {
-                Audit.DiagnosticErrorLogger.Shared.Log("AcpReadLoop.ReadLine", ex);
-                break;
-            }
-
-            if (line is null) break;
-            if (string.IsNullOrWhiteSpace(line)) continue;
-
-            try
-            {
-                var msg = JsonNode.Parse(line) as JsonObject;
-                if (msg is null) continue;
-
-                if (msg["method"] is null && msg["id"] is JsonValue idVal && idVal.TryGetValue<long>(out var rid))
+                string? line;
+                try
                 {
-                    if (_pending.TryRemove(rid, out var tcs))
-                        tcs.TrySetResult(msg);
-                    continue;
+                    line = await reader.ReadLineAsync(ct);
+                }
+                catch (OperationCanceledException) { break; }
+                catch (Exception ex)
+                {
+                    Audit.DiagnosticErrorLogger.Shared.Log("AcpReadLoop.ReadLine", ex);
+                    break;
                 }
 
-                if (msg["method"] is not null && msg["id"] is not null)
-                {
-                    _ = HandleServerRequestAsync(msg);
-                    continue;
-                }
+                if (line is null) break;
+                if (string.IsNullOrWhiteSpace(line)) continue;
 
-                if (msg["method"]?.GetValue<string>() == "session/update")
+                try
                 {
-                    var upd = msg["params"]?["update"] as JsonObject;
-                    var kind = upd?["sessionUpdate"]?.GetValue<string?>();
-                    if (kind == "agent_message_chunk")
+                    var msg = JsonNode.Parse(line) as JsonObject;
+                    if (msg is null) continue;
+
+                    if (msg["method"] is null && msg["id"] is JsonValue idVal && idVal.TryGetValue<long>(out var rid))
                     {
-                        var text = upd?["content"]?["text"]?.GetValue<string?>();
-                        if (!string.IsNullOrEmpty(text)) SafeInvoke(TextChunkReceived, text, "TextChunkReceived");
+                        if (_pending.TryRemove(rid, out var entry))
+                            entry.Tcs.TrySetResult(msg);
+                        continue;
                     }
-                    else if (kind == "agent_thought_chunk")
+
+                    if (msg["method"] is not null && msg["id"] is not null)
                     {
-                        var text = upd?["content"]?["text"]?.GetValue<string?>();
-                        if (!string.IsNullOrEmpty(text)) SafeInvoke(ThoughtChunkReceived, text, "ThoughtChunkReceived");
+                        _ = HandleServerRequestAsync(msg);
+                        continue;
                     }
-                    else if (kind == "tool_call")
+
+                    if (msg["method"]?.GetValue<string>() == "session/update")
                     {
-                        var title = upd?["title"]?.GetValue<string?>();
-                        if (!string.IsNullOrEmpty(title)) SafeInvoke(ToolCallReceived, title, "ToolCallReceived");
+                        var upd = msg["params"]?["update"] as JsonObject;
+                        var kind = upd?["sessionUpdate"]?.GetValue<string?>();
+                        if (kind == "agent_message_chunk")
+                        {
+                            var text = upd?["content"]?["text"]?.GetValue<string?>();
+                            if (!string.IsNullOrEmpty(text)) SafeInvoke(TextChunkReceived, text, "TextChunkReceived");
+                        }
+                        else if (kind == "agent_thought_chunk")
+                        {
+                            var text = upd?["content"]?["text"]?.GetValue<string?>();
+                            if (!string.IsNullOrEmpty(text)) SafeInvoke(ThoughtChunkReceived, text, "ThoughtChunkReceived");
+                        }
+                        else if (kind == "tool_call")
+                        {
+                            var title = upd?["title"]?.GetValue<string?>();
+                            if (!string.IsNullOrEmpty(title)) SafeInvoke(ToolCallReceived, title, "ToolCallReceived");
+                        }
                     }
                 }
+                catch (Exception ex)
+                {
+                    Audit.DiagnosticErrorLogger.Shared.Log("AcpReadLoop.Dispatch", ex);
+                }
             }
-            catch (Exception ex)
-            {
-                Audit.DiagnosticErrorLogger.Shared.Log("AcpReadLoop.Dispatch", ex);
-            }
+        }
+        finally
+        {
+            FailPendingRpcForGeneration(processGeneration, "ACP process disconnected.");
+        }
+    }
+
+    private void FailPendingRpcForGeneration(long processGeneration, string reason)
+    {
+        foreach (var kvp in _pending)
+        {
+            if (kvp.Value.ProcessGeneration != processGeneration)
+                continue;
+            if (_pending.TryRemove(new KeyValuePair<long, (long, TaskCompletionSource<JsonObject>)>(kvp.Key, kvp.Value)))
+                kvp.Value.Tcs.TrySetException(new IOException(reason));
         }
     }
 
@@ -438,7 +463,7 @@ public sealed class AcpSessionClient : IAsyncDisposable
         else
         {
             // Safe default if no UI subscriber: allow only desktop-pilot MCP calls, deny everything else
-            bool isPilotMcp = title is "MCP Tool windows" or "MCP Tool window" or "MCP Tool look" or "MCP Tool act" or "MCP Tool launch" or "MCP Tool memory_read" or "MCP Tool memory_save" or "MCP Tool key_burst" or "MCP Tool repeat_until";
+            bool isPilotMcp = SafetyPolicy.IsPilotMcpToolTitle(title);
             chosenOption = optionsList.FirstOrDefault(o =>
                 o.OptionId.Contains(isPilotMcp ? "allow" : "deny", StringComparison.OrdinalIgnoreCase)).OptionId
                 ?? optionsList.LastOrDefault().OptionId
@@ -497,11 +522,15 @@ public sealed class AcpSessionClient : IAsyncDisposable
             }
             catch { }
         }
+        var disposingGen = Volatile.Read(ref _processGeneration);
         _process?.Dispose();
         _process = null;
         _stdin = null;
         SessionId = null;
+        FailPendingRpcForGeneration(disposingGen, "ACP process disposed.");
     }
+
+    public ValueTask InvalidateProcessAsync() => DisposeProcessOnlyAsync();
 
     public async ValueTask DisposeAsync()
     {

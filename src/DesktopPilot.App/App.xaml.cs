@@ -429,23 +429,41 @@ public partial class App : System.Windows.Application
         }
     }
 
+    private Task? _pendingSensitiveResetTask;
+
     private async Task EndSensitiveSessionAsync()
     {
-        StopHandsFreeVoiceAndWipe();
-        var sensitiveSessionId = _acp?.SessionId;
-        _bridge?.EndSensitiveSessionAndClear();
-        _hudFeed.SetSensitiveMode(false);
-        SyncHudState(HudOrbState.Idle, "STANDBY");
-        _overlay?.SetScopeBorder(null);
-        _pill?.SetSensitiveMode(false);
-        if (_acp is not null)
+        var resetTcs = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _pendingSensitiveResetTask = resetTcs.Task;
+        try
         {
-            _acp.IsSensitiveMode = false;
-            try { await _acp.ResetSessionAsync(); } catch { }
+            StopHandsFreeVoiceAndWipe();
+            var sensitiveSessionId = _acp?.SessionId;
+            _bridge?.EndSensitiveSessionAndClear();
+            _hudFeed.SetSensitiveMode(false);
+            if (_bridge?.IsStopped != true && !_turnActive)
+                SyncHudState(HudOrbState.Idle, "STANDBY");
+            _overlay?.SetScopeBorder(null);
+            _pill?.SetSensitiveMode(false);
+            if (_acp is not null)
+            {
+                _acp.IsSensitiveMode = false;
+                try { await _acp.ResetSessionAsync(); } catch { }
+            }
+            _ = AcpSessionClient.DeleteConversationAsync(sensitiveSessionId);
+            // Never overwrite "STOPPED" or an active turn with "Idle" on delayed teardown.
+            if (_bridge?.IsStopped != true && !_turnActive)
+            {
+                _pill?.SetState("Idle", "#38BDF8", readyForInput: true, isThinkingOrActing: false);
+                _pill?.SetOutput("Sensitive Session ended and local state cleared.");
+            }
         }
-        _ = AcpSessionClient.DeleteConversationAsync(sensitiveSessionId);
-        _pill?.SetState("Idle", "#38BDF8", readyForInput: true, isThinkingOrActing: false);
-        _pill?.SetOutput("Sensitive Session ended and local state cleared.");
+        finally
+        {
+            resetTcs.TrySetResult();
+            if (ReferenceEquals(_pendingSensitiveResetTask, resetTcs.Task))
+                _pendingSensitiveResetTask = null;
+        }
     }
 
     private void OpenMemoryViewer()
@@ -594,11 +612,7 @@ public partial class App : System.Windows.Application
         return defaultValue;
     }
 
-    private static bool IsPilotMcpTool(string title) => title is
-        "MCP Tool windows" or "MCP Tool window" or "MCP Tool look" or
-        "MCP Tool act" or "MCP Tool launch" or "MCP Tool memory_read" or "MCP Tool memory_save" or
-        "MCP Tool key_burst" or "MCP Tool repeat_until" or
-        "MCP Tool screen_write" or "MCP Tool screen_clear" or "MCP Tool pilot_cursor";
+    private static bool IsPilotMcpTool(string title) => SafetyPolicy.IsPilotMcpToolTitle(title);
 
     private async Task ResetSessionAsync()
     {
@@ -617,6 +631,7 @@ public partial class App : System.Windows.Application
         try
         {
             await _acp.ResetSessionAsync();
+            _pendingSensitiveResetTask = null;
             _bridge?.ResetTurnState();
             _quota?.ResetSession();
             _sessionUsed5h = 0;
@@ -660,6 +675,53 @@ public partial class App : System.Windows.Application
             return;
         }
 
+        // Wait (bounded) until cleanup for all earlier Emergency Stops finishes before capturing
+        // CurrentSequence, so a queued stop cannot cancel a prompt admitted during its cleanup wait.
+        if (!await _emergencyStop.WaitForCleanupIdleAsync(TimeSpan.FromSeconds(5)))
+        {
+            _pill.SetState("Error", "#EF4444", readyForInput: true, isThinkingOrActing: false);
+            _pill.SetOutput("Emergency Stop cleanup is still finishing; please retry in a moment.");
+            _pill.ShowModal(focusInput: false);
+            return;
+        }
+
+        var entryStopGen = _emergencyStop.CurrentSequence;
+
+        // Bound wait on any in-flight Sensitive Session ACP reset BEFORE turn admission / steering
+        // so a new prompt never uses the pre-reset sensitive session and cannot block indefinitely.
+        if (_pendingSensitiveResetTask is { IsCompleted: false } pendingReset)
+        {
+            var outcome = await EmergencyStopCoordinator.WaitPendingResetAsync(
+                pendingReset,
+                getCurrentReset: () => _pendingSensitiveResetTask,
+                clearIfCurrent: t =>
+                {
+                    if (ReferenceEquals(_pendingSensitiveResetTask, t))
+                        _pendingSensitiveResetTask = null;
+                },
+                invalidateAcpAsync: async () => await _acp.InvalidateProcessAsync(),
+                timeout: TimeSpan.FromSeconds(5));
+
+            if (outcome == PendingResetWaitOutcome.SupersededBeforeTimeout)
+                return;
+
+            if (outcome == PendingResetWaitOutcome.TimedOutAndInvalidated)
+            {
+                if (_emergencyStop.CurrentSequence == entryStopGen)
+                {
+                    _pill.SetState("Error", "#EF4444", readyForInput: true, isThinkingOrActing: false);
+                    _pill.SetOutput("Previous Sensitive Session reset timed out. ACP session was invalidated; please retry your prompt.");
+                    _pill.ShowModal(focusInput: false);
+                }
+                return;
+            }
+        }
+
+        // Discard prompts whose stop generation changed while waiting on reset;
+        // prompts submitted AFTER Emergency Stop captured the new generation and proceed normally.
+        if (_emergencyStop.CurrentSequence != entryStopGen)
+            return;
+
         if (_turnActive)
         {
             _pill.SetState("Steering…", "#F59E0B", readyForInput: false, isThinkingOrActing: true);
@@ -668,6 +730,8 @@ public partial class App : System.Windows.Application
             {
                 await Task.WhenAny(_activeTurnTask, Task.Delay(2500));
             }
+            if (_emergencyStop.CurrentSequence != entryStopGen)
+                return;
         }
 
         _turnActive = true;
@@ -743,25 +807,39 @@ public partial class App : System.Windows.Application
 
             // Show result & restore Ready state IMMEDIATELY — never block turn end on AgyUsageClient.FetchAsync!
             _overlay.SetDoubleEscWatch(false);
-            _overlay.ShowTopStatus("done", CursorMood.Done, stepNumber: 0, showEscHint: false);
-            _ = Task.Delay(1600).ContinueWith(_ => _overlay?.HideTopStatus());
             _overlay.ClearIntent();
             _pill.ClearThought();
             _pill.SetBusyMode(false);
-            if (inSensitive)
-                _pill.SetState("Sensitive", "#A855F7", readyForInput: true, isThinkingOrActing: false);
-            else if (_bridge.SessionAutoAllow)
-                _pill.SetState("Auto-Allow", "#F59E0B", readyForInput: true, isThinkingOrActing: false);
-            else
-                _pill.SetState("Idle", "#38BDF8", readyForInput: true, isThinkingOrActing: false);
             var replySummary = _activeTurnBuffer.Length == 0 ? $"Done ({stopReason})." : _activeTurnBuffer.ToString();
-            if (_activeTurnBuffer.Length == 0) _pill.SetOutput(replySummary);
             _hudFeed.SetLiveThought("");
             _hudFeed.SetLiveVoiceTranscript("");
             _hudFeed.AddTranscript("PILOT", replySummary);
-            _hudWindow?.SetCornerAutoShrink(false);
-            SyncHudState(HudOrbState.Success, "DONE");
-            _ = Task.Delay(1800).ContinueWith(_ => SyncHudState(HudOrbState.Idle, inSensitive ? "SENSITIVE STANDBY" : "STANDBY"));
+
+            if (_bridge?.IsStopped != true)
+            {
+                _overlay.ShowTopStatus("done", CursorMood.Done, stepNumber: 0, showEscHint: false);
+                _ = Task.Delay(1600).ContinueWith(_ =>
+                {
+                    if (_bridge?.IsStopped != true)
+                        _overlay?.HideTopStatus();
+                });
+
+                if (inSensitive)
+                    _pill.SetState("Sensitive", "#A855F7", readyForInput: true, isThinkingOrActing: false);
+                else if (_bridge?.SessionAutoAllow == true)
+                    _pill.SetState("Auto-Allow", "#F59E0B", readyForInput: true, isThinkingOrActing: false);
+                else
+                    _pill.SetState("Idle", "#38BDF8", readyForInput: true, isThinkingOrActing: false);
+
+                if (_activeTurnBuffer.Length == 0) _pill.SetOutput(replySummary);
+                _hudWindow?.SetCornerAutoShrink(false);
+                SyncHudState(HudOrbState.Success, "DONE");
+                _ = Task.Delay(1800).ContinueWith(_ =>
+                {
+                    if (_bridge?.IsStopped != true)
+                        SyncHudState(HudOrbState.Idle, inSensitive ? "SENSITIVE STANDBY" : "STANDBY");
+                });
+            }
 
             if (usage is not null && _quota is not null)
             {
@@ -843,7 +921,8 @@ public partial class App : System.Windows.Application
 
                     _pill?.UpdateAccountQuota(afterQuota);
                     _pill?.UpdateTaskDelta(d5h, dWk, turnDurationMs);
-                    SyncHudState(HudOrbState.Idle, inSensitive ? "SENSITIVE STANDBY" : "STANDBY", afterQuota);
+                    if (_bridge?.IsStopped != true)
+                        SyncHudState(HudOrbState.Idle, inSensitive ? "SENSITIVE STANDBY" : "STANDBY", afterQuota);
                 }
                 catch (Exception bgEx)
                 {
@@ -859,12 +938,15 @@ public partial class App : System.Windows.Application
             _overlay.ClearIntent();
             _pill.ClearThought();
             _pill.SetBusyMode(false);
-            _pill.SetState("Error", "#EF4444", readyForInput: true, isThinkingOrActing: false);
-            _pill.SetOutput($"{ex.Message}\n\n[Diagnostic Log: {DiagnosticErrorLogger.Shared.CurrentLogFilePath}]");
-            _pill.ShowModal(focusInput: false);
             _hudFeed.AddTranscript("ERROR", summary);
-            _hudWindow?.SetCornerAutoShrink(false);
-            SyncHudState(HudOrbState.Error, "ERROR");
+            if (_bridge?.IsStopped != true)
+            {
+                _pill.SetState("Error", "#EF4444", readyForInput: true, isThinkingOrActing: false);
+                _pill.SetOutput($"{ex.Message}\n\n[Diagnostic Log: {DiagnosticErrorLogger.Shared.CurrentLogFilePath}]");
+                _pill.ShowModal(focusInput: false);
+                _hudWindow?.SetCornerAutoShrink(false);
+                SyncHudState(HudOrbState.Error, "ERROR");
+            }
         }
         finally
         {
@@ -1325,27 +1407,71 @@ public partial class App : System.Windows.Application
         _handsFreeEngine.ReleaseMicOwner("hands-free");
     }
 
+    private readonly EmergencyStopCoordinator _emergencyStop = new();
+
     private async void TriggerEmergencyStop()
     {
-        StopHandsFreeVoiceAndWipe();
-        if (_recorder?.IsRecording == true)
+        try
         {
-            using var _ = _recorder.StopAndBuildWav();
-            _pill?.SetRecordingMode(false);
+            await ExecuteEmergencyStopAsync();
         }
-        if (_bridge is not null)
+        catch (Exception ex)
         {
-            _bridge.IsStopped = true;
-            _bridge.RevokeLeases();
+            _audit?.Log("emergency_stop_unhandled_error", new System.Text.Json.Nodes.JsonObject { ["error"] = ex.Message });
         }
-        if (_acp is not null) await _acp.CancelAsync();
-        if (_sensitiveState?.IsActive == true)
+    }
+
+    private Task ExecuteEmergencyStopAsync() => _emergencyStop.ExecuteAsync(
+        stopBridgeAndRevokeLeases: () =>
         {
-            await EndSensitiveSessionAsync();
+            if (_bridge is not null)
+            {
+                _bridge.IsStopped = true;
+                // RevokeLeases() already calls SetSessionAutoAllow(false).
+                _bridge.RevokeLeases();
+            }
+        },
+        stopHandsFreeVoice: StopHandsFreeVoiceAndWipe,
+        stopRecorder: () =>
+        {
+            if (_recorder?.IsRecording == true)
+            {
+                using var _ = _recorder.StopAndBuildWav();
+            }
+            InvokeOnUiThread(() => _pill?.SetRecordingMode(false));
+        },
+        clearOverlays: () => InvokeOnUiThread(() => _overlay?.ClearAllVisuals()),
+        cancelAcpAsync: _acp is not null ? () => _acp.CancelAsync() : null,
+        isSensitiveActive: () => _sensitiveState?.IsActive == true,
+        endSensitiveSessionAsync: EndSensitiveSessionAsync,
+        fallbackClearSensitive: () =>
+        {
+            _bridge?.EndSensitiveSessionAndClear();
+            InvokeOnUiThread(() =>
+            {
+                _overlay?.SetScopeBorder(null);
+                _pill?.SetSensitiveMode(false);
+            });
+        },
+        setStoppedUi: () => InvokeOnUiThread(() => _pill?.SetState("STOPPED", "#EF4444", readyForInput: true)),
+        logStopped: errors =>
+        {
+            var payload = errors.Count > 0
+                ? new System.Text.Json.Nodes.JsonObject { ["cleanupErrors"] = string.Join("; ", errors) }
+                : null;
+            _audit?.Log("emergency_stop_triggered", payload);
+        });
+
+    private void InvokeOnUiThread(Action action)
+    {
+        if (Dispatcher.HasShutdownStarted || Dispatcher.HasShutdownFinished)
+            return;
+        if (Dispatcher.CheckAccess())
+        {
+            action();
+            return;
         }
-        _overlay?.ClearAllVisuals();
-        _pill?.SetState("STOPPED", "#EF4444", readyForInput: true);
-        _audit?.Log("emergency_stop_triggered");
+        Dispatcher.Invoke(action);
     }
 
     private async Task ShutdownCleanlyAsync()
