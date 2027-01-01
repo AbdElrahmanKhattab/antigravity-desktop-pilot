@@ -22,6 +22,10 @@ public partial class PillWindow : Window
     private double? _savedLeftBeforeHud;
     private double? _savedTopBeforeHud;
     private bool _suppressModelEvent;
+    private bool _suppressLocationTracking;
+    private bool _wasOnSecondaryMonitor;
+    private int _lastScreenCount;
+    private bool _displayEventsSubscribed;
     private double? _initialLeft;
     private double? _initialTop;
     private readonly List<string> _promptHistory = new();
@@ -44,14 +48,164 @@ public partial class PillWindow : Window
     public PillWindow()
     {
         InitializeComponent();
+        LocationChanged += OnWindowLocationChanged;
         Loaded += (_, _) =>
         {
-            var wa = SystemParameters.WorkArea;
-            Left = _initialLeft ?? Math.Max(wa.Left + 12, wa.Right - 84);
-            Top = _initialTop ?? (wa.Top + 20);
-            ClampToWorkArea();
+            _lastScreenCount = System.Windows.Forms.Screen.AllScreens.Length;
+            var (_, primaryWa) = GetConnectedWorkAreasInDip();
+            if (_initialLeft.HasValue && _initialTop.HasValue)
+            {
+                _suppressLocationTracking = true;
+                try
+                {
+                    Left = _initialLeft.Value;
+                    Top = _initialTop.Value;
+                }
+                finally
+                {
+                    _suppressLocationTracking = false;
+                }
+                ClampToWorkArea(resetOffscreenToTopRight: true);
+            }
+            else
+            {
+                var topRight = PillWindowPlacement.TopRightOfWorkArea(primaryWa, ActualWidth > 0 ? ActualWidth : 72);
+                SetPositionSilently(topRight.X, topRight.Y);
+            }
+            UpdateMonitorTracking();
             StartAnimations();
         };
+    }
+
+    protected override void OnSourceInitialized(EventArgs e)
+    {
+        base.OnSourceInitialized(e);
+        if (!_displayEventsSubscribed)
+        {
+            Microsoft.Win32.SystemEvents.DisplaySettingsChanged += OnDisplaySettingsChanged;
+            _displayEventsSubscribed = true;
+        }
+    }
+
+    protected override void OnClosed(EventArgs e)
+    {
+        if (_displayEventsSubscribed)
+        {
+            Microsoft.Win32.SystemEvents.DisplaySettingsChanged -= OnDisplaySettingsChanged;
+            _displayEventsSubscribed = false;
+        }
+        LocationChanged -= OnWindowLocationChanged;
+        base.OnClosed(e);
+    }
+
+    private void OnDisplaySettingsChanged(object? sender, EventArgs e)
+    {
+        if (Dispatcher.HasShutdownStarted || Dispatcher.HasShutdownFinished)
+            return;
+        Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Loaded, HandleDisplaySettingsChanged);
+    }
+
+    private void HandleDisplaySettingsChanged()
+    {
+        if (Dispatcher.HasShutdownStarted || Dispatcher.HasShutdownFinished)
+            return;
+
+        int currentScreenCount = System.Windows.Forms.Screen.AllScreens.Length;
+        bool monitorDisconnectedWhileOnSecondary = _wasOnSecondaryMonitor && currentScreenCount < _lastScreenCount;
+        _lastScreenCount = currentScreenCount;
+
+        if (_hudDockActive)
+            return;
+
+        var (_, primaryWa) = GetConnectedWorkAreasInDip();
+        if (monitorDisconnectedWhileOnSecondary)
+        {
+            var topRight = PillWindowPlacement.TopRightOfWorkArea(primaryWa, ActualWidth > 0 ? ActualWidth : 72);
+            SetPositionSilently(topRight.X, topRight.Y);
+            _wasOnSecondaryMonitor = false;
+            PositionChanged?.Invoke(Left, Top);
+            return;
+        }
+
+        ClampToWorkArea(resetOffscreenToTopRight: true);
+        UpdateMonitorTracking();
+        PositionChanged?.Invoke(Left, Top);
+    }
+
+    private void OnWindowLocationChanged(object? sender, EventArgs e)
+    {
+        if (_suppressLocationTracking || !IsLoaded || _hudDockActive)
+            return;
+        UpdateMonitorTracking();
+    }
+
+    private void SetPositionSilently(double left, double top)
+    {
+        _suppressLocationTracking = true;
+        try
+        {
+            Left = left;
+            Top = top;
+        }
+        finally
+        {
+            _suppressLocationTracking = false;
+        }
+    }
+
+    private (double ScaleX, double ScaleY) GetDpiScale()
+    {
+        var source = PresentationSource.FromVisual(this);
+        if (source?.CompositionTarget is not null)
+        {
+            var m = source.CompositionTarget.TransformFromDevice;
+            return (m.M11, m.M22);
+        }
+        return (1.0, 1.0);
+    }
+
+    private (List<OverlayDipRect> AllWorkAreas, OverlayDipRect PrimaryWorkArea) GetConnectedWorkAreasInDip()
+    {
+        var (scaleX, scaleY) = GetDpiScale();
+        var all = new List<OverlayDipRect>();
+        OverlayDipRect? primary = null;
+
+        foreach (var screen in System.Windows.Forms.Screen.AllScreens)
+        {
+            var wa = screen.WorkingArea;
+            var dipWa = new OverlayDipRect(
+                wa.Left * scaleX,
+                wa.Top * scaleY,
+                wa.Width * scaleX,
+                wa.Height * scaleY);
+            all.Add(dipWa);
+            if (screen.Primary)
+                primary = dipWa;
+        }
+
+        var fallbackPrimary = SystemParameters.WorkArea;
+        var primaryWa = primary ?? new OverlayDipRect(fallbackPrimary.Left, fallbackPrimary.Top, fallbackPrimary.Width, fallbackPrimary.Height);
+        if (all.Count == 0)
+            all.Add(primaryWa);
+        return (all, primaryWa);
+    }
+
+    private void UpdateMonitorTracking()
+    {
+        try
+        {
+            var (scaleX, scaleY) = GetDpiScale();
+            double invX = scaleX > 0 ? 1.0 / scaleX : 1.0;
+            double invY = scaleY > 0 ? 1.0 / scaleY : 1.0;
+            double w = ActualWidth > 0 ? ActualWidth : 72;
+            double h = ActualHeight > 0 ? ActualHeight : 72;
+            int centerPhysX = (int)Math.Round((Left + w / 2.0) * invX);
+            int centerPhysY = (int)Math.Round((Top + h / 2.0) * invY);
+            var screen = System.Windows.Forms.Screen.FromPoint(new System.Drawing.Point(centerPhysX, centerPhysY));
+            _wasOnSecondaryMonitor = !screen.Primary;
+            _lastScreenCount = System.Windows.Forms.Screen.AllScreens.Length;
+        }
+        catch { }
     }
 
     public void SetInitialPosition(double? left, double? top)
@@ -231,15 +385,20 @@ public partial class PillWindow : Window
         });
     }
 
-    private void ClampToWorkArea()
+    private void ClampToWorkArea(bool resetOffscreenToTopRight = false)
     {
-        var wa = SystemParameters.WorkArea;
-        if (ActualWidth > 0 && Left + ActualWidth > wa.Right - 8)
-            Left = Math.Max(wa.Left + 8, wa.Right - ActualWidth - 8);
-        if (ActualHeight > 0 && Top + ActualHeight > wa.Bottom - 8)
-            Top = Math.Max(wa.Top + 8, wa.Bottom - ActualHeight - 8);
-        if (Left < wa.Left + 8) Left = wa.Left + 8;
-        if (Top < wa.Top + 8) Top = wa.Top + 8;
+        var (allWorkAreas, primaryWa) = GetConnectedWorkAreasInDip();
+        var resolved = PillWindowPlacement.ResolveClampedPosition(
+            Left,
+            Top,
+            ActualWidth,
+            ActualHeight,
+            allWorkAreas,
+            primaryWa,
+            resetOffscreenToTopRight: resetOffscreenToTopRight,
+            margin: 8.0);
+        SetPositionSilently(resolved.X, resolved.Y);
+        UpdateMonitorTracking();
     }
 
     public void SetHudDockMode(bool hudOpen)
@@ -256,9 +415,16 @@ public partial class PillWindow : Window
                 }
                 ModalCard.Visibility = Visibility.Collapsed;
                 UpdateLayout();
-                var wa = SystemParameters.WorkArea;
-                Left = Math.Max(wa.Left + 8, wa.Right - 78);
-                Top = Math.Max(wa.Top + 8, wa.Bottom - 78);
+                var (allWorkAreas, primaryWa) = GetConnectedWorkAreasInDip();
+                var target = PillWindowPlacement.ResolveClampedPosition(
+                    Left, Top, ActualWidth > 0 ? ActualWidth : 72, ActualHeight > 0 ? ActualHeight : 72,
+                    allWorkAreas, primaryWa);
+                var dockMonitor = allWorkAreas.FirstOrDefault(m =>
+                    target.X >= m.X && target.X <= m.Right && target.Y >= m.Y && target.Y <= m.Bottom);
+                var wa = dockMonitor.Width > 0 ? dockMonitor : primaryWa;
+                SetPositionSilently(
+                    Math.Max(wa.X + 8, wa.Right - 78),
+                    Math.Max(wa.Y + 8, wa.Bottom - 78));
             }
             else if (_hudDockActive)
             {

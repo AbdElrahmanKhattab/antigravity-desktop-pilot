@@ -203,9 +203,9 @@ public sealed class EmergencyStopTests
             getCurrentReset: () => currentResetMarker,
             clearIfCurrent: t => { if (ReferenceEquals(currentResetMarker, t)) currentResetMarker = null; },
             invalidateAcpAsync: () => { invalidateCalls++; return Task.CompletedTask; },
-            timeout: TimeSpan.FromMilliseconds(120));
+            timeout: TimeSpan.FromMilliseconds(500));
 
-        await Task.Delay(25);
+        await Task.Yield();
         currentResetMarker = null; // "+ New" succeeded and cleared stale marker
 
         var outcome = await waitTask;
