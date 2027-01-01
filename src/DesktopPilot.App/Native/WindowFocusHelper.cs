@@ -98,6 +98,35 @@ public static class WindowFocusHelper
         SetForegroundWindow(hwnd);
     }
 
+    public static string? TryGetProcessNameByHwnd(long hwndValue)
+    {
+        if (hwndValue <= 0) return null;
+        var hwnd = new IntPtr(hwndValue);
+        if (!IsWindow(hwnd)) return null;
+
+        GetWindowThreadProcessId(hwnd, out uint pid);
+        if (pid == 0 || pid == (uint)Environment.ProcessId) return null;
+
+        try
+        {
+            using var proc = Process.GetProcessById((int)pid);
+            var procName = proc.ProcessName;
+            if (string.IsNullOrWhiteSpace(procName) || IgnoredShellProcesses.Contains(procName))
+                return null;
+
+            var titleSb = new StringBuilder(256);
+            GetWindowText(hwnd, titleSb, titleSb.Capacity);
+            if (SafetyPolicy.IsSensitiveWindow(titleSb.ToString(), procName))
+                return null;
+
+            return procName;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
     /// <summary>
     /// Walks Z-order (top to bottom) skipping DesktopPilot's own PID, invisible/minimized/cloaked/tool windows,
     /// shell/tray hosts, and sensitive windows to resolve the real topmost external application process name

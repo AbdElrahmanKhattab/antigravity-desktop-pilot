@@ -48,15 +48,18 @@ Most desktop AI agents either require a paid external LLM API key, constantly ta
 
 ## Features at a Glance
 
-- **Skydive Floating Orb & BiDi Arabic/English Pill:** Minimal `54x54` floating orb with animated 3-dot thinking wave, expandable modal card, live thought preview, step chips, `Up`/`Down` prompt history, and one-click Copy (`📋`).
-- **Skydive On-Screen Live Typing (`screen_write` / `screen_clear`):** The Pilot can type directly on your screen with live character-by-character typewriter animation, custom font color (`red`, `cyan`, `gold`, `#RRGGBB`, etc.), custom background (`black`, `navy`, `transparent`, etc.), custom font size (`14–96` or `small`/`large`/`giant`), capsule `pill` or multi-line explanation `card` layouts, and automatic Arabic RTL support.
-- **Free-Moving Glowing Ghost Cursor (`pilot_cursor`):** Watch the Pilot's independent glowing pointer smoothly glide, point, circle, or pulse anywhere on screen (by coordinates or UI element reference) — even while explaining steps without clicking — without ever touching your real mouse.
-- **Per-Session Auto-Allow (`⚡` / `/auto`):** Skip confirmation prompts for an entire session when running trusted tasks. Never persisted across restarts, automatically blocked in Sensitive Session, preserves all hard security blocks, and resets instantly on `+ New` or `Ctrl+Alt+F12`.
-- **Sensitive Session (`🔒` / `/sensitive`):** Lock the Pilot to a single user-picked window or rectangle with protocol-level filtering, RAM-only Arabic/English PII redaction (`[PHONE_1]`, `[EMAIL_1]`, custom terms), zero disk audit content, and automatic `agy` conversation cleanup on exit.
-- **Fast Local Key Bursts (`key_burst` / `repeat_until`):** Rapid navigation/game/scroll sequences run locally (~65 ms/key) with narrow UIA verification instead of slow per-move LLM pauses.
-- **Local Bilingual Voice Push-to-Talk:** Hold/toggle `Alt+Shift+Space` (or click `🎙`) to record 16 kHz PCM into RAM only and transcribe locally on Vulkan GPU or CPU with Egyptian Arabic + English code-switching (`Whisper.net`).
-- **Live Gemini Quota & Model Analytics (`📊` / `/quota`):** Measures 5-hour and weekly Gemini quota deltas per task and builds a speed-vs-quota comparison table across models.
-- **Per-App Learning Memory (`🧠` / `/memory`):** Remembers version-tracked workflows per application under `%LOCALAPPDATA%\AntigravityDesktopPilot\app-memory\` and marks workflows stale automatically when an app updates.
+- **Skydive Floating Orb, Pill & Expandable Neural Orb HUD:** Minimal `54x54` floating orb and compact BiDi Arabic/English Pill that expands into a full-page **Neural Orb HUD** (reactive WebGL2 neural orb, live **Transcript / System / Now** action feed, inline speech transcription, Settings / Activity / Quota drawers, optional ADHD focus mode, `Up`/`Down` prompt history, and one-click Copy `📋`).
+- **Skydive On-Screen Live Typing (`screen_write` / `screen_clear`):** The Pilot can type directly on your screen with live character-by-character typewriter animation, custom font color (`red`, `cyan`, `gold`, `#RRGGBB`, etc.), custom background (`black`, `navy`, `transparent`, etc.), custom font size (`14–96` or `small`/`large`/`giant`), capsule `pill` or multi-line explanation `card` layouts, automatic replacement of previous cards, and automatic Arabic RTL support.
+- **Upgraded AI Ghost Cursor & Top Status Pill (`pilot_cursor` + `OverlayWindow`):** Smooth arc flight, fading motion trail, target-lock corner brackets, click ripple, UIA `ControlType` cursor shape morphing, live step/verb commentary chip, and a top glass status pill with live timer & `ESC×2` quick-stop hint — all strictly click-through (`WS_EX_TRANSPARENT`) and capture-excluded (`WDA_EXCLUDEFROMCAPTURE`) without hijacking your real hardware mouse.
+- **Adaptive Mouse Bursts, Local Zero-LLM Pixel Triggers & Smart Stop (`act(pace="burst")`, `wait`, `wait_change`):** Executes rapid foreground coordinate `click`, `double_click`, `right_click`, `drag`, `scroll`, and `wait(ms)` sequences locally via Win32 `SendInput` (`10–150 ms` pacing), plus sub-50 ms local **1×1 `BitBlt` `wait_change` pixel triggers** (zero cloud round-trips for reaction-speed tasks). **Smart Stop** aborts immediately on focus loss (`focus_lost`), physical user mouse movement (`user_mouse_moved` > 80 px), or `ESC×2`, returning `{ executedSteps, failedStepIndex, reason, uiaAfter }`.
+- **Precision Vision Coordinate Grid (`VisionGridStamper`):** When escalating to bounded screenshots (`look(show="both")`), automatically stamps a crisp cyan 200 px / dashed-amber 100 px coordinate grid with centered `(x,y)` intersection pills for pinpoint `<canvas>` and icon clicking.
+- **Browser Fast-Path (English & Arabic):** Recognizes direct URL/search intents in English and Arabic and opens the target page immediately before the first LLM turn.
+- **Per-Session Auto-Allow (`⚡` / `/auto`):** Skip confirmation prompts for an entire session when running trusted tasks. Never persisted across restarts, automatically blocked in Sensitive Session, preserves all hard security blocks, and resets instantly on `+ New`, `ESC×2`, or `Ctrl+Alt+F12`.
+- **Sensitive Session (`🔒` / `/sensitive`):** Lock the Pilot to a single user-picked window or rectangle with protocol-level filtering, RAM-only Arabic/English PII redaction (`[PHONE_1]`, `[EMAIL_1]`, custom terms), zero disk audit content, `wait_change` / mouse-burst restriction, and automatic `agy` conversation cleanup on exit.
+- **Adaptive Local Key Bursts (`key_burst` / `repeat_until`):** Brain-decided rapid keyboard bursts (1–16 keys, ~65 ms/key) with `SendInput` extended scan codes, pixel-diff stall detection, and narrow UIA verification instead of slow per-move LLM pauses.
+- **Local Bilingual Voice (Push-to-Talk & Hands-Free Mode):** Hold/toggle `Alt+Shift+Space` (or click `🎙`) — or enable **Hands-Free Continuous Voice** (adaptive noise floor, pre-buffer, follow-up conversation window, and barge-in interruption) — recording 16 kHz PCM strictly in RAM and transcribing locally on Vulkan GPU or CPU with Egyptian Arabic + English code-switching (`Whisper.net`).
+- **Live Gemini Quota & Model Analytics (`📊` / `/quota`):** Measures 5-hour and weekly Gemini quota deltas per task in the background (zero post-task wait), showing live HUD quota bars and building a speed-vs-quota leaderboard across models.
+- **Living Per-App Memory (`🧠` / `/memory`):** Dynamically detects the target app via foreground process, UWP/MSIX package normalization (`Microsoft.Paint` → `mspaint`, etc.), `hwnd` caching, and `app-memory/` folder matching; organizes each `<APP>.md` into `UI Map`, `Playbooks`, and `Gotchas`; auto-learns verified workflows after non-sensitive turns in pure C#; and marks workflows stale automatically when an app updates.
 
 ---
 
@@ -77,15 +80,15 @@ Most desktop AI agents either require a paid external LLM API key, constantly ta
 
 Download the branded self-contained Windows x64 installer from **[GitHub Releases](https://github.com/AbdElrahmanKhattab/antigravity-desktop-pilot/releases/latest)**:
 
-1. Download **`AntigravityDesktopPilot-Setup-v1.0.0-win-x64.exe`** from the [Latest Release](https://github.com/AbdElrahmanKhattab/antigravity-desktop-pilot/releases/latest) *(optional: verify against `SHA256SUMS.txt`)*.
-2. Double-click **`AntigravityDesktopPilot-Setup-v1.0.0-win-x64.exe`**:
+1. Download **`AntigravityDesktopPilot-Setup-v1.2.0-win-x64.exe`** from the [Latest Release](https://github.com/AbdElrahmanKhattab/antigravity-desktop-pilot/releases/latest) *(optional: verify against `SHA256SUMS.txt`)*.
+2. Double-click **`AntigravityDesktopPilot-Setup-v1.2.0-win-x64.exe`**:
    - Automatically checks for **Google Antigravity CLI (`agy.exe`)** — if not installed yet, opens `https://antigravity.google` for you and lets you re-check with one click.
    - Lets you choose your install folder (defaults to `%LOCALAPPDATA%\Programs\AntigravityDesktopPilot`, zero admin rights, zero Registry/`PATH` edits).
    - Automatically downloads & SHA-256 verifies `NexusWindows v3.20.14` (~13 MB), with an optional checkbox for the offline Arabic + English Whisper voice model (~181 MB).
    - Creates **Desktop** and **Start Menu** shortcuts with the custom app icon (right-click the shortcut → **Pin to taskbar** on Windows 11 for taskbar access) and launches the app!
 3. To uninstall anytime, use the Start Menu **Uninstall Antigravity Desktop Pilot** shortcut or `Uninstall-DesktopPilot.cmd`.
 
-> Prefer a portable ZIP without the GUI installer? Download **`AntigravityDesktopPilot-v1.0.0-win-x64.zip`** from the same release, extract it, and double-click **`Install-And-Run.cmd`**.
+> Prefer a portable ZIP without the GUI installer? Download **`AntigravityDesktopPilot-v1.2.0-win-x64.zip`** from the same release, extract it, and double-click **`Install-And-Run.cmd`**.
 
 ---
 
@@ -102,7 +105,7 @@ cd antigravity-desktop-pilot
 Large third-party runtime binaries (`NexusWindows.exe v3.20.14` and the optional `Whisper` model) are intentionally excluded from Git and fetched locally with strict SHA-256 verification (see [vendor/README.md](vendor/README.md)):
 
 ```powershell
-# Full setup: downloads & SHA-256-verifies NexusWindows + Whisper voice model, builds Release, runs all 83 tests
+# Full setup: downloads & SHA-256-verifies NexusWindows + Whisper voice model, builds Release, runs all 223 tests
 .\scripts\setup.ps1
 
 # Or skip the ~181 MB local Whisper voice model download
@@ -169,7 +172,7 @@ Click the floating orb (or press `Ctrl+Shift+Space`) and type — or press `Alt+
 | :--- | :--- |
 | **`Ctrl+Shift+Space`** *(or click orb)* | Toggle Pill modal open / collapsed (auto-fallbacks if another app owns the hotkey) |
 | **`Alt+Shift+Space`** *(or `🎙` button)* | Toggle Push-to-Talk voice recording (press to start listening, press again to transcribe & send) |
-| **`Ctrl+Alt+F12`** *(or `■ Stop`)* | **Emergency Stop** — halts bridge, cancels ACP, revokes Auto-Allow/leases, ends Sensitive Session, clears all overlays |
+| **`Ctrl+Alt+F12`** / **`ESC×2`** *(or `■ Stop`)* | **Emergency Stop** — halts bridge/bursts immediately, cancels ACP, revokes Auto-Allow/leases, ends Sensitive Session, clears all overlays |
 | **`Up` / `Down`** inside prompt box | Cycle previous prompts (automatically disabled in Sensitive Session) |
 | **`Enter` / `Escape`** on approval bar | Approve (`Allow`) or reject (`Deny`) standard confirmation prompt |
 | **`⚡`** button | Toggle **Session Auto-Allow** (skip prompts for this session only) |
@@ -245,7 +248,7 @@ For the full system diagram, process isolation model, complete file map, 12-tool
 | Command | Purpose |
 | :--- | :--- |
 | `dotnet build DesktopPilot.sln -c Release /warnaserror` | Compile all 4 projects (`0` warnings enforced) |
-| `dotnet test DesktopPilot.sln -c Release --no-build` | Run the full 83-test xUnit suite |
+| `dotnet test DesktopPilot.sln -c Release --no-build` | Run the full 223-test xUnit suite |
 | `DesktopPilot.App.exe --doctor \| Out-Host` | Check `.NET`, `agy.exe` sign-in, `NexusWindows.exe` SHA-256, Whisper model, and microphones |
 | `DesktopPilot.App.exe --smoke-test \| Out-Host` | Run isolated end-to-end UIA + overlay smoke test (`ORPHANS=0`) |
 | `DesktopPilot.App.exe --voice-bench "<audioDir>" \| Out-Host` | Benchmark local Whisper transcription on `cmd1.wav`..`cmd5.wav` (or set `PILOT_VOICE_BENCH_DIR`) |

@@ -62,6 +62,7 @@ public sealed class McpBridgeServer : IAsyncDisposable
     private readonly HashSet<string> _sensitiveWindowIds = new(StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<string> _foregroundLeasedWindows = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, string> _checkedAppVersions = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<long, string> _hwndAppNames = new();
     private readonly List<TurnToolTraceEntry> _turnTrace = new();
     private string? _lastTurnAppName;
     private string? _lastTurnAppVersion;
@@ -93,6 +94,7 @@ public sealed class McpBridgeServer : IAsyncDisposable
     public Func<string, string, bool, Task<ApprovalDecision>>? ConfirmWithLeaseAsync { get; set; }
     public Action<long>? LaunchedWindowActivated { get; set; }
     public Func<long, (int X, int Y, int W, int H)?>? WindowRectResolver { get; set; }
+    public Func<long, string?>? WindowProcessNameResolver { get; set; }
     public Func<byte[], ScopeRect, ScopeRect, byte[]?>? SensitiveImageCropper { get; set; }
     public Func<byte[], string, (byte[] Bytes, string MimeType, int Width, int Height)?>? VisionImageAnnotator { get; set; }
     public Func<int, int, (string Name, string ControlType)?>? ElementFromPointResolver { get; set; }
@@ -158,6 +160,7 @@ public sealed class McpBridgeServer : IAsyncDisposable
         lock (_stateLock)
         {
             _lastElementBounds.Clear();
+            _hwndAppNames.Clear();
             _turnTrace.Clear();
             _lastTurnAppName = null;
             _lastTurnAppVersion = null;
@@ -312,14 +315,14 @@ public sealed class McpBridgeServer : IAsyncDisposable
                             {
                                 ["type"] = "string",
                                 ["enum"] = new JsonArray("normal", "burst"),
-                                ["description"] = "Pacing mode: 'normal' (default safe UIA/paced execution) or 'burst' (fast local Win32 SendInput for coordinate mouse click/double_click/right_click/drag steps on a foreground window)."
+                                ["description"] = "Pacing mode: 'normal' (default safe UIA/paced execution) or 'burst' (fast local Win32 SendInput for coordinate click/double_click/right_click/drag/scroll/wait(ms)/wait_change steps on a foreground window). In burst mode, 'wait_change' watches a screen pixel at target 'x,y' locally (<30ms latency, zero LLM round-trip) with optional expect_color ('green'|'red'|'blue'|'yellow'|'white'|'black'|'#RRGGBB'), color_diff, and timeout_ms."
                             };
                             actProps["pace_ms"] = new JsonObject
                             {
                                 ["type"] = "integer",
                                 ["minimum"] = 10,
-                                ["maximum"] = 60,
-                                ["description"] = "Inter-step delay in ms when pace='burst' (default 20, clamped 10..60)."
+                                ["maximum"] = 150,
+                                ["description"] = "Inter-step delay in ms when pace='burst' (default 35, clamped 10..150; use 15-25 for independent rapid clicks and 80-120 for stateful select->destination web clicks)."
                             };
                         }
                         filtered.Add(compactTool);
@@ -357,11 +360,11 @@ public sealed class McpBridgeServer : IAsyncDisposable
             var tname = @params?["name"]?.GetValue<string>() ?? "";
             var targs = @params?["arguments"] as JsonObject;
             string actPace = "normal";
-            int actPaceMs = 20;
+            int actPaceMs = 35;
             if (tname.Equals("act", StringComparison.OrdinalIgnoreCase) && targs is not null)
             {
                 actPace = (targs["pace"]?.GetValue<string?>() ?? "normal").Trim().ToLowerInvariant();
-                actPaceMs = Math.Clamp(targs["pace_ms"]?.GetValue<int?>() ?? 20, 10, 60);
+                actPaceMs = Math.Clamp(targs["pace_ms"]?.GetValue<int?>() ?? 35, 10, 150);
                 // Strip bridge-only pacing properties so NexusWindows ("additionalProperties": false) never rejects them
                 targs.Remove("pace");
                 targs.Remove("pace_ms");
@@ -740,6 +743,24 @@ public sealed class McpBridgeServer : IAsyncDisposable
             var kind = step["kind"]?.GetValue<string?>()?.ToLowerInvariant() ?? "";
             var target = step["target"]?.ToJsonString()?.Trim('"') ?? "";
 
+            if (kind == "wait_change")
+            {
+                reason = "wait_change pixel sampling is disabled during Sensitive Session.";
+                return false;
+            }
+
+            if (kind == "drag" &&
+                TryExtractJsonPoint(step["from"], out int fx, out int fy) &&
+                TryExtractJsonPoint(step["to"], out int dtx, out int dty))
+            {
+                if (!scope.Rect.ContainsPoint(fx, fy) || !scope.Rect.ContainsPoint(dtx, dty))
+                {
+                    reason = "Requested drag endpoints are outside approved scope bounds.";
+                    return false;
+                }
+                continue;
+            }
+
             if (step["x"]?.GetValue<int?>() is int px && step["y"]?.GetValue<int?>() is int py)
             {
                 if (!scope.Rect.ContainsPoint(px, py))
@@ -796,13 +817,13 @@ public sealed class McpBridgeServer : IAsyncDisposable
                 continue;
             }
 
-            if (kind == "key")
+            if (kind is "key" or "wait")
             {
                 bool hasInScopeObs;
                 lock (_stateLock) hasInScopeObs = _lastElementBounds.Count > 0;
                 if (!hasInScopeObs)
                 {
-                    reason = "No verified in-scope observation before key action.";
+                    reason = $"No verified in-scope observation before {kind} action.";
                     return false;
                 }
                 continue;
@@ -1053,7 +1074,7 @@ public sealed class McpBridgeServer : IAsyncDisposable
 
         if (!annotatedAny || annotatedW <= 0 || annotatedH <= 0) return;
 
-        var note = $"\n[VISION_GRID: {annotatedW}x{annotatedH} px (origin 0,0, grid=100px, labeled intersections every 200px). Read exact x,y directly from the stamped grid lines/labels and aim for element/square centers — NEVER eyeball coordinates.]";
+        var note = $"\n[VISION_GRID: {annotatedW}x{annotatedH} px (origin 0,0; solid CYAN lines every 200px with CENTERED x,y pills; dashed AMBER lines at odd 100px: 100,300,500,700,900...). Each label marks the exact grid LINE crossing — a control/square between 800 and 900 has center ~850, NOT 800!]";
         var firstText = contentArr.OfType<JsonObject>()
             .FirstOrDefault(c => string.Equals(c["type"]?.GetValue<string?>(), "text", StringComparison.OrdinalIgnoreCase));
         if (firstText is not null)
@@ -1327,6 +1348,23 @@ public sealed class McpBridgeServer : IAsyncDisposable
         return false;
     }
 
+    private static bool IsLocalDelayWaitStep(JsonObject step, out int delayMs)
+    {
+        delayMs = 0;
+        if (!string.Equals(step["kind"]?.GetValue<string?>(), "wait", StringComparison.OrdinalIgnoreCase))
+            return false;
+        if (step["expect"] is not null)
+            return false;
+        int? raw = TryGetNumericInt(step["ms"]) ?? TryGetNumericInt(step["duration_ms"]);
+        if (!raw.HasValue) return false;
+        delayMs = Math.Clamp(raw.Value, 10, 5000);
+        return true;
+    }
+
+    private static bool ContainsWaitChangeStep(JsonObject targs) =>
+        targs["steps"] is JsonArray arr &&
+        arr.OfType<JsonObject>().Any(s => string.Equals(s["kind"]?.GetValue<string?>(), "wait_change", StringComparison.OrdinalIgnoreCase));
+
     private async Task<(JsonObject Response, bool RanNativeBurst)> ForwardActWithClickPacingAsync(
         JsonNode? @params,
         JsonObject targs,
@@ -1335,7 +1373,9 @@ public sealed class McpBridgeServer : IAsyncDisposable
         int paceMs,
         CancellationToken ct)
     {
-        if (string.Equals(pace, "burst", StringComparison.OrdinalIgnoreCase) &&
+        bool hasWaitChange = ContainsWaitChangeStep(targs);
+        bool wantsBurst = string.Equals(pace, "burst", StringComparison.OrdinalIgnoreCase) || hasWaitChange;
+        if (wantsBurst &&
             _mouseBurstInjector is not null &&
             _sensitiveState?.IsActive != true &&
             targs["foreground"] is JsonValue fgv && fgv.TryGetValue<bool>(out var isFg) && isFg &&
@@ -1346,30 +1386,82 @@ public sealed class McpBridgeServer : IAsyncDisposable
             return (burstResp, true);
         }
 
-        if (targs["steps"] is not JsonArray actSteps || actSteps.Count < 2)
+        if (hasWaitChange)
+        {
+            return (ErrorResp(idNode, -32602,
+                "wait_change requires foreground=true, a valid target window hwnd, coordinate steps, and is disabled during Sensitive Session."), false);
+        }
+
+        if (targs["steps"] is not JsonArray actSteps || actSteps.Count == 0)
         {
             EmitOverlayForTool("act", targs);
             return (await _backend.ForwardRequestAsync("tools/call", @params, idNode, ct), false);
         }
 
-        var chunks = SplitStepsForConsecutiveClickPacing(actSteps);
-        if (chunks.Count <= 1)
+        // Split around pure local wait(ms) steps AND consecutive plain click steps
+        var segments = new List<(JsonArray? Steps, int DelayMs)>();
+        var pendingSteps = new JsonArray();
+        foreach (var item in actSteps)
+        {
+            if (item is JsonObject st && IsLocalDelayWaitStep(st, out int waitMs))
+            {
+                if (pendingSteps.Count > 0)
+                {
+                    foreach (var chunk in SplitStepsForConsecutiveClickPacing(pendingSteps))
+                        segments.Add((chunk, 0));
+                    pendingSteps = new JsonArray();
+                }
+                segments.Add((null, waitMs));
+            }
+            else
+            {
+                pendingSteps.Add(item?.DeepClone());
+            }
+        }
+        if (pendingSteps.Count > 0)
+        {
+            foreach (var chunk in SplitStepsForConsecutiveClickPacing(pendingSteps))
+                segments.Add((chunk, 0));
+        }
+
+        if (segments.Count == 1 && segments[0].Steps is not null && segments[0].Steps!.Count == actSteps.Count)
         {
             EmitOverlayForTool("act", targs);
             return (await _backend.ForwardRequestAsync("tools/call", @params, idNode, ct), false);
+        }
+
+        int lastStepSegmentIndex = segments.FindLastIndex(s => s.Steps is not null);
+        if (lastStepSegmentIndex < 0)
+        {
+            foreach (var seg in segments)
+            {
+                if (IsStopped)
+                    return (ErrorResp(idNode, -32000, "Emergency Stop is active. Reset stop state before continuing."), false);
+                if (seg.DelayMs > 0)
+                    await Task.Delay(seg.DelayMs, ct);
+            }
+            return (TextContentResp(idNode, "wait completed"), false);
         }
 
         string? latestObservation = null;
         JsonObject? lastResp = null;
 
-        for (int i = 0; i < chunks.Count; i++)
+        for (int i = 0; i < segments.Count; i++)
         {
             if (IsStopped)
                 return (ErrorResp(idNode, -32000, "Emergency Stop is active. Reset stop state before continuing."), false);
 
-            bool isFinal = i == chunks.Count - 1;
+            var seg = segments[i];
+            if (seg.Steps is null)
+            {
+                if (seg.DelayMs > 0)
+                    await Task.Delay(seg.DelayMs, ct);
+                continue;
+            }
+
+            bool isFinal = i == lastStepSegmentIndex;
             var chunkArgs = (JsonObject)targs.DeepClone();
-            chunkArgs["steps"] = chunks[i];
+            chunkArgs["steps"] = seg.Steps;
             if (!string.IsNullOrWhiteSpace(latestObservation) && chunkArgs.ContainsKey("observation"))
                 chunkArgs["observation"] = latestObservation;
 
@@ -1397,7 +1489,9 @@ public sealed class McpBridgeServer : IAsyncDisposable
                 if (!string.IsNullOrWhiteSpace(nextObs))
                     latestObservation = nextObs;
 
-                if (ConsecutiveClickDelayMs > 0)
+                // Only insert ConsecutiveClickDelayMs when the next segment is another click chunk (not an explicit wait segment)
+                bool nextIsExplicitWait = i + 1 < segments.Count && segments[i + 1].Steps is null;
+                if (!nextIsExplicitWait && ConsecutiveClickDelayMs > 0)
                     await Task.Delay(ConsecutiveClickDelayMs, ct);
             }
         }
@@ -1457,6 +1551,49 @@ public sealed class McpBridgeServer : IAsyncDisposable
                     return false;
 
                 result.Add(new MouseBurstStep(MouseBurstKind.Drag, ox + fx, oy + fy, ox + tx, oy + ty));
+            }
+            else if (kindStr == "scroll")
+            {
+                if (!TryExtractStepPoint(step, out int sx, out int sy))
+                    return false;
+
+                int scrollX = TryGetNumericInt(step["scrollX"]) ?? 0;
+                int scrollY = TryGetNumericInt(step["scrollY"]) ?? 0;
+                if (scrollX == 0 && scrollY == 0)
+                    scrollY = 5;
+
+                result.Add(new MouseBurstStep(MouseBurstKind.Scroll, ox + sx, oy + sy, ScrollX: scrollX, ScrollY: scrollY));
+            }
+            else if (kindStr == "wait")
+            {
+                if (step["expect"] is not null)
+                    return false;
+                int ms = Math.Clamp(
+                    TryGetNumericInt(step["ms"]) ?? TryGetNumericInt(step["duration_ms"]) ?? TryGetNumericInt(step["timeoutMs"]) ?? 200,
+                    10,
+                    5000);
+                result.Add(new MouseBurstStep(MouseBurstKind.Wait, 0, 0, DurationMs: ms));
+            }
+            else if (kindStr == "wait_change")
+            {
+                if (!TryExtractStepPoint(step, out int wx, out int wy))
+                    return false;
+                int timeoutMs = Math.Clamp(
+                    TryGetNumericInt(step["timeout_ms"]) ?? TryGetNumericInt(step["timeoutMs"]) ?? 10000,
+                    200,
+                    15000);
+                int diff = Math.Clamp(
+                    TryGetNumericInt(step["color_diff"]) ?? TryGetNumericInt(step["colorDiff"]) ?? 28,
+                    5,
+                    200);
+                var expectColor = step["expect_color"]?.GetValue<string?>() ?? step["expectColor"]?.GetValue<string?>();
+                result.Add(new MouseBurstStep(
+                    MouseBurstKind.WaitChange,
+                    ox + wx,
+                    oy + wy,
+                    TimeoutMs: timeoutMs,
+                    ColorDiffThreshold: diff,
+                    ExpectColor: expectColor));
             }
             else
             {
@@ -1698,11 +1835,34 @@ public sealed class McpBridgeServer : IAsyncDisposable
         if (_sensitiveState?.IsActive == true) return;
 
         var sc = resp["result"]?["structuredContent"] as JsonObject;
+        long targetHwnd = TryGetWindowHwnd(targs) ?? TryGetLong(sc?["hwnd"]) ?? 0;
         string? rawApp = sc?["process"]?.GetValue<string?>() ??
                          sc?["app"]?.GetValue<string?>() ??
                          (toolName.Equals("launch", StringComparison.OrdinalIgnoreCase) ? targs?["app"]?.GetValue<string?>() : null);
 
         string? normalizedApp = AppMemoryStore.NormalizeAppKey(rawApp);
+
+        // Cache hwnd -> app across turns, and resolve directly from hwnd when act() runs without a prior look()
+        if (targetHwnd > 0)
+        {
+            if (!string.IsNullOrWhiteSpace(normalizedApp))
+            {
+                lock (_stateLock) _hwndAppNames[targetHwnd] = normalizedApp;
+            }
+            else
+            {
+                lock (_stateLock) _hwndAppNames.TryGetValue(targetHwnd, out normalizedApp);
+                if (string.IsNullOrWhiteSpace(normalizedApp) && WindowProcessNameResolver?.Invoke(targetHwnd) is string procFromHwnd)
+                {
+                    normalizedApp = AppMemoryStore.NormalizeAppKey(procFromHwnd);
+                    if (!string.IsNullOrWhiteSpace(normalizedApp))
+                    {
+                        lock (_stateLock) _hwndAppNames[targetHwnd] = normalizedApp;
+                    }
+                }
+            }
+        }
+
         if (!string.IsNullOrWhiteSpace(normalizedApp) && SafetyPolicy.IsSensitiveWindow(normalizedApp, normalizedApp))
             return;
 
@@ -1810,7 +1970,7 @@ public sealed class McpBridgeServer : IAsyncDisposable
         if (targs["steps"] is not JsonArray && (targs.ContainsKey("kind") || targs.ContainsKey("action")))
         {
             var single = new JsonObject();
-            foreach (var key in new[] { "kind", "action", "target", "selector", "text", "value", "key", "replace", "submit", "button", "count", "option", "path", "scrollX", "scrollY", "x", "y", "screenshotId", "expect" })
+            foreach (var key in new[] { "kind", "action", "target", "selector", "text", "value", "key", "keys", "hotkey", "shortcut", "from", "to", "start", "replace", "submit", "button", "count", "option", "path", "scrollX", "scrollY", "direction", "amount", "delta", "clicks", "notches", "dx", "dy", "ms", "duration_ms", "timeout_ms", "timeoutMs", "expect_color", "expectColor", "color_diff", "colorDiff", "x", "y", "screenshotId", "expect" })
             {
                 if (targs.TryGetPropertyValue(key, out var val) && val is not null)
                 {
@@ -1821,11 +1981,16 @@ public sealed class McpBridgeServer : IAsyncDisposable
             targs["steps"] = new JsonArray(single);
         }
 
+        // Strip top-level stray "delta" that some LLMs attach to scroll act() calls
+        int? topLevelDelta = TryGetNumericInt(targs["delta"]);
+        targs.Remove("delta");
+
         if (targs["steps"] is not JsonArray steps) return;
 
         var normalized = new JsonArray();
-        foreach (var item in steps)
+        for (int idx = 0; idx < steps.Count; idx++)
         {
+            var item = steps[idx];
             if (item is not JsonObject st)
             {
                 normalized.Add(item?.DeepClone());
@@ -1838,7 +2003,7 @@ public sealed class McpBridgeServer : IAsyncDisposable
                 s["kind"] = actName.ToLowerInvariant() switch
                 {
                     "type" => "typeText",
-                    "press" => "key",
+                    "press" or "hotkey" or "shortcut" => "key",
                     "doubleclick" or "dblclick" => "double_click",
                     "rightclick" => "right_click",
                     _ => actName
@@ -1846,13 +2011,91 @@ public sealed class McpBridgeServer : IAsyncDisposable
                 s.Remove("action");
             }
 
+            var kindLower = s["kind"]?.GetValue<string?>()?.Trim().ToLowerInvariant() ?? "";
+
+            // Collapse mouse_down -> mouse_move... -> mouse_up chains into valid drag steps
+            if (kindLower == "mouse_down" && TryExtractStepPoint(s, out int downX, out int downY))
+            {
+                int prevX = downX, prevY = downY;
+                int j = idx + 1;
+                while (j < steps.Count && steps[j] is JsonObject nextObj)
+                {
+                    var nk = (nextObj["kind"]?.GetValue<string?>() ?? nextObj["action"]?.GetValue<string?>() ?? "").Trim().ToLowerInvariant();
+                    if (nk is "mouse_move" or "move")
+                    {
+                        if (TryExtractStepPoint(nextObj, out int mx, out int my) && (mx != prevX || my != prevY))
+                        {
+                            normalized.Add(new JsonObject
+                            {
+                                ["kind"] = "drag",
+                                ["from"] = new JsonObject { ["x"] = prevX, ["y"] = prevY },
+                                ["to"] = new JsonObject { ["x"] = mx, ["y"] = my }
+                            });
+                            prevX = mx;
+                            prevY = my;
+                        }
+                        j++;
+                    }
+                    else if (nk == "mouse_up")
+                    {
+                        if (TryExtractStepPoint(nextObj, out int ux, out int uy) && (ux != prevX || uy != prevY))
+                        {
+                            normalized.Add(new JsonObject
+                            {
+                                ["kind"] = "drag",
+                                ["from"] = new JsonObject { ["x"] = prevX, ["y"] = prevY },
+                                ["to"] = new JsonObject { ["x"] = ux, ["y"] = uy }
+                            });
+                        }
+                        j++;
+                        break;
+                    }
+                    else
+                    {
+                        break;
+                    }
+                }
+                idx = j - 1;
+                continue;
+            }
+
+            if (kindLower is "hotkey" or "shortcut" or "press")
+            {
+                s["kind"] = "key";
+                kindLower = "key";
+            }
+
+            if (kindLower == "key")
+            {
+                if (s["key"] is null)
+                {
+                    var alias = s["keys"]?.GetValue<string?>() ??
+                                s["hotkey"]?.GetValue<string?>() ??
+                                s["shortcut"]?.GetValue<string?>();
+                    if (!string.IsNullOrWhiteSpace(alias))
+                        s["key"] = alias;
+                }
+                s.Remove("keys");
+                s.Remove("hotkey");
+                s.Remove("shortcut");
+            }
+            else if (kindLower == "drag")
+            {
+                NormalizeDragStep(s);
+            }
+            else if (kindLower == "scroll")
+            {
+                NormalizeScrollStep(s, topLevelDelta);
+            }
+
             if (s["key"]?.GetValue<string?>() is string keyName)
             {
-                s["key"] = keyName.ToLowerInvariant() switch
+                s["key"] = keyName.Trim().ToLowerInvariant() switch
                 {
-                    "return" => "enter",
+                    "return" or "enter" => "enter",
                     "escape" => "esc",
-                    _ => keyName
+                    "del" => "delete",
+                    var k => k
                 };
             }
 
@@ -1892,6 +2135,82 @@ public sealed class McpBridgeServer : IAsyncDisposable
         }
 
         targs["steps"] = normalized;
+    }
+
+    private static void NormalizeDragStep(JsonObject s)
+    {
+        if (TryExtractJsonPoint(s["from"], out int fx, out int fy))
+        {
+            s["from"] = new JsonObject { ["x"] = fx, ["y"] = fy };
+        }
+        else if (TryExtractJsonPoint(s["start"], out fx, out fy) || TryExtractStepPoint(s, out fx, out fy))
+        {
+            s["from"] = new JsonObject { ["x"] = fx, ["y"] = fy };
+            s.Remove("target");
+            s.Remove("start");
+            s.Remove("x");
+            s.Remove("y");
+        }
+
+        if (TryExtractJsonPoint(s["to"], out int tx, out int ty))
+        {
+            s["to"] = new JsonObject { ["x"] = tx, ["y"] = ty };
+        }
+    }
+
+    private static void NormalizeScrollStep(JsonObject s, int? topLevelDelta)
+    {
+        var dir = s["direction"]?.GetValue<string?>()?.Trim().ToLowerInvariant();
+        int? mag = TryGetNumericInt(s["amount"]) ??
+                   TryGetNumericInt(s["clicks"]) ??
+                   TryGetNumericInt(s["notches"]) ??
+                   TryGetNumericInt(s["delta"]) ??
+                   topLevelDelta;
+        int? dx = TryGetNumericInt(s["dx"]);
+        int? dy = TryGetNumericInt(s["dy"]);
+
+        if (s["scrollY"] is null && s["scrollX"] is null)
+        {
+            if (!string.IsNullOrWhiteSpace(dir))
+            {
+                int amount = Math.Clamp(Math.Abs(mag ?? 5), 1, 25);
+                switch (dir)
+                {
+                    case "down":
+                        s["scrollY"] = amount;
+                        break;
+                    case "up":
+                        s["scrollY"] = -amount;
+                        break;
+                    case "right":
+                        s["scrollX"] = amount;
+                        break;
+                    case "left":
+                        s["scrollX"] = -amount;
+                        break;
+                }
+            }
+            else if (dy.HasValue || dx.HasValue)
+            {
+                if (dy.HasValue && dy.Value != 0) s["scrollY"] = dy.Value;
+                if (dx.HasValue && dx.Value != 0) s["scrollX"] = dx.Value;
+            }
+            else if (mag.HasValue && mag.Value != 0)
+            {
+                // Positive delta or negative delta: Nexus uses scrollY > 0 down, < 0 up.
+                // Common LLM calls send delta=-5 expecting scroll down -> invert negative bare delta when no direction was specified
+                s["scrollY"] = mag.Value < 0 ? -mag.Value : mag.Value;
+            }
+        }
+
+        // Remove non-schema scroll aliases so NexusWindows ("additionalProperties": false) accepts the step cleanly
+        s.Remove("direction");
+        s.Remove("amount");
+        s.Remove("delta");
+        s.Remove("clicks");
+        s.Remove("notches");
+        s.Remove("dx");
+        s.Remove("dy");
     }
 
     private void FilterSensitiveWindows(JsonObject resp)

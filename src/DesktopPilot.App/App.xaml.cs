@@ -245,6 +245,7 @@ public partial class App : System.Windows.Application
             _bridge.BringLaunchedAppsToFront = _prefs.BringLaunchedAppsToFront;
             _bridge.LaunchedWindowActivated = WindowFocusHelper.BringToFront;
             _bridge.WindowRectResolver = WindowFocusHelper.TryGetWindowRect;
+            _bridge.WindowProcessNameResolver = WindowFocusHelper.TryGetProcessNameByHwnd;
             _bridge.SensitiveImageCropper = SensitiveImageHelper.CropToScopeInRam;
             _bridge.VisionImageAnnotator = VisionGridStamper.StampCoordinateGrid;
             _bridge.ElementFromPointResolver = NativeUiaHelper.TryGetElementAtPoint;
@@ -568,7 +569,30 @@ public partial class App : System.Windows.Application
 
             var launchText = launchResp?["result"]?["content"]?[0]?["text"]?.GetValue<string?>() ?? "";
             var m = System.Text.RegularExpressions.Regex.Match(launchText, @"hwnd=(\d+)");
-            if (!m.Success || !long.TryParse(m.Groups[1].Value, out long hwnd) || hwnd <= 0)
+            long hwnd = (m.Success && long.TryParse(m.Groups[1].Value, out var parsedHwnd) && parsedHwnd > 0) ? parsedHwnd : 0;
+
+            // Cold-starting browsers can take >2s to create their top-level HWND; retry windows(filter) once before bailing
+            if (hwnd <= 0)
+            {
+                await Task.Delay(1200);
+                var winResp = await _bridge.ProcessJsonRpcAsync(new System.Text.Json.Nodes.JsonObject
+                {
+                    ["jsonrpc"] = "2.0",
+                    ["id"] = 90003,
+                    ["method"] = "tools/call",
+                    ["params"] = new System.Text.Json.Nodes.JsonObject
+                    {
+                        ["name"] = "windows",
+                        ["arguments"] = new System.Text.Json.Nodes.JsonObject { ["filter"] = intent.BrowserApp }
+                    }
+                }, CancellationToken.None);
+                var winText = winResp?["result"]?["content"]?[0]?["text"]?.GetValue<string?>() ?? "";
+                var wm = System.Text.RegularExpressions.Regex.Match(winText, @"""hwnd""\s*:\s*(\d+)");
+                if (wm.Success && long.TryParse(wm.Groups[1].Value, out var foundHwnd) && foundHwnd > 0)
+                    hwnd = foundHwnd;
+            }
+
+            if (hwnd <= 0)
                 return null;
 
             var lookArgs = new System.Text.Json.Nodes.JsonObject

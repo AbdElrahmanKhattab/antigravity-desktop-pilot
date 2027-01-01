@@ -75,6 +75,10 @@ public sealed class AppMemoryStore
         ("فيجما", "figma"),
         ("photoshop", "photoshop"),
         ("فوتوشوب", "photoshop"),
+        ("mspaint", "mspaint"),
+        ("paint", "mspaint"),
+        ("الرسام", "mspaint"),
+        ("باينت", "mspaint"),
         ("obs", "obs64")
     ];
 
@@ -102,6 +106,11 @@ public sealed class AppMemoryStore
     public static bool ContainsSecret(string? text) =>
         !string.IsNullOrWhiteSpace(text) && SecretPattern.IsMatch(text);
 
+    private static readonly string[] KnownExecutableExtensions =
+    [
+        ".exe", ".com", ".bat", ".cmd", ".lnk", ".msc"
+    ];
+
     public static string? NormalizeAppKey(string? rawProcessOrApp)
     {
         if (string.IsNullOrWhiteSpace(rawProcessOrApp)) return null;
@@ -109,9 +118,39 @@ public sealed class AppMemoryStore
         if (trimmed.StartsWith("process:", StringComparison.OrdinalIgnoreCase))
             trimmed = trimmed["process:".Length..].Trim();
 
-        var name = Path.GetFileNameWithoutExtension(trimmed);
-        if (string.IsNullOrWhiteSpace(name)) return null;
-        var safe = SanitizeName(name).ToLowerInvariant();
+        // Take basename if a path was supplied
+        if (trimmed.Contains('\\') || trimmed.Contains('/'))
+            trimmed = Path.GetFileName(trimmed);
+
+        // Only strip real executable extensions — NEVER strip dot-separated UWP/MSIX names like "Microsoft.Paint"!
+        foreach (var ext in KnownExecutableExtensions)
+        {
+            if (trimmed.EndsWith(ext, StringComparison.OrdinalIgnoreCase))
+            {
+                trimmed = trimmed[..^ext.Length];
+                break;
+            }
+        }
+
+        // Strip MSIX version/publisher suffix if present (e.g. "Microsoft.Paint_11.2609.441.0_x64__8wekyb3d8bbwe")
+        var underscoreIdx = trimmed.IndexOf('_');
+        if (underscoreIdx > 0 && trimmed.Contains('.'))
+            trimmed = trimmed[..underscoreIdx];
+
+        var lowerDot = trimmed.ToLowerInvariant();
+        if (lowerDot is "microsoft.paint" or "mspaint") return "mspaint";
+        if (lowerDot is "microsoft.windowsnotepad" or "notepad") return "notepad";
+        if (lowerDot is "microsoft.windowscalculator" or "calculatorapp" or "calc") return "calc";
+        if (lowerDot is "microsoft.screensketch" or "snippingtool") return "snippingtool";
+        if (lowerDot is "microsoft.windowsstore" or "winstore.app" or "winstore" or "winstoreapp") return "msstore";
+        if (lowerDot is "msedge" or "microsoft.microsoftedge") return "edge";
+        if (lowerDot is "systemsettings" or "windows.immersivecontrolpanel") return "settings";
+
+        // For any other "Microsoft.<AppName>" UWP package ID, use the app segment rather than "microsoft"
+        if (lowerDot.StartsWith("microsoft.", StringComparison.Ordinal) && lowerDot.Length > "microsoft.".Length)
+            trimmed = trimmed["microsoft.".Length..];
+
+        var safe = SanitizeName(trimmed).ToLowerInvariant();
         if (string.IsNullOrWhiteSpace(safe)) return null;
 
         return safe switch
