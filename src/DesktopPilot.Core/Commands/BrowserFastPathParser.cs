@@ -32,7 +32,7 @@ public static class BrowserFastPathParser
         RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
     private static readonly Regex ArabicSearchRegex = new(
-        @"(?:وابحث|ابحث|دور|سيرش)\s+(?:عن\s+)?(?<q>[^,؛،\n]+?)(?=\s*(?:,|؛|،|\.(?:\s|$)|(?:والعب|وافتح|وادخل|ودوس|وحاول|ثم))|$)",
+        @"(?:وابحث|ابحث|دور|سيرش)\s+(?:عن\s+)?(?<q>[^,؛،\n]+?)(?=\s*(?:,|؛|،|\.(?:\s|$)|(?:والعبلي|والعب|وافتحلي|وافتح|وادخل|ودوس|وحاول|وهات|وهتلي|وجيب|ثم))|$)",
         RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
     private static bool IsSafeHttpUrl(string url) =>

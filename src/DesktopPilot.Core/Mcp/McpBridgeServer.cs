@@ -52,6 +52,7 @@ public sealed class McpBridgeServer : IAsyncDisposable
     private readonly AppMemoryStore _memory;
     private readonly IAppVersionDetector _versionDetector;
     private readonly IKeyBurstInjector? _keyBurstInjector;
+    private readonly IMouseBurstInjector? _mouseBurstInjector;
     private readonly SensitiveSessionState? _sensitiveState;
     private readonly TcpListener _listener;
     private readonly CancellationTokenSource _cts = new();
@@ -76,6 +77,7 @@ public sealed class McpBridgeServer : IAsyncDisposable
     public int ConsecutiveClickDelayMs { get; set; } = 120;
 
     public event Action<OverlayIntent>? OverlayIntentRaised;
+    public event Action<MouseBurstPulse>? BurstStepPulseRaised;
     public event Action<ScreenWriteCommand>? ScreenWriteRequested;
     public event Action<ScreenClearCommand>? ScreenClearRequested;
     public event Action<PilotCursorCommand>? PilotCursorRequested;
@@ -120,7 +122,8 @@ public sealed class McpBridgeServer : IAsyncDisposable
         AppMemoryStore? memory = null,
         IAppVersionDetector? versionDetector = null,
         IKeyBurstInjector? keyBurstInjector = null,
-        SensitiveSessionState? sensitiveState = null)
+        SensitiveSessionState? sensitiveState = null,
+        IMouseBurstInjector? mouseBurstInjector = null)
     {
         _backend = backend;
         _policy = policy;
@@ -128,6 +131,7 @@ public sealed class McpBridgeServer : IAsyncDisposable
         _memory = memory ?? new AppMemoryStore();
         _versionDetector = versionDetector ?? new WindowsAppVersionDetector();
         _keyBurstInjector = keyBurstInjector;
+        _mouseBurstInjector = mouseBurstInjector;
         _sensitiveState = sensitiveState;
         AuthToken = Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(32));
         _listener = new TcpListener(IPAddress.Loopback, 0);
@@ -282,6 +286,23 @@ public sealed class McpBridgeServer : IAsyncDisposable
                         var compactTool = (JsonObject)tObj.DeepClone();
                         compactTool.Remove("outputSchema");
                         compactTool.Remove("annotations");
+                        if (name.Equals("act", StringComparison.OrdinalIgnoreCase) &&
+                            compactTool["inputSchema"]?["properties"] is JsonObject actProps)
+                        {
+                            actProps["pace"] = new JsonObject
+                            {
+                                ["type"] = "string",
+                                ["enum"] = new JsonArray("normal", "burst"),
+                                ["description"] = "Pacing mode: 'normal' (default safe UIA/paced execution) or 'burst' (fast local Win32 SendInput for coordinate mouse click/double_click/right_click/drag steps on a foreground window)."
+                            };
+                            actProps["pace_ms"] = new JsonObject
+                            {
+                                ["type"] = "integer",
+                                ["minimum"] = 10,
+                                ["maximum"] = 60,
+                                ["description"] = "Inter-step delay in ms when pace='burst' (default 20, clamped 10..60)."
+                            };
+                        }
                         filtered.Add(compactTool);
                     }
                 }
@@ -316,8 +337,15 @@ public sealed class McpBridgeServer : IAsyncDisposable
 
             var tname = @params?["name"]?.GetValue<string>() ?? "";
             var targs = @params?["arguments"] as JsonObject;
+            string actPace = "normal";
+            int actPaceMs = 20;
             if (tname.Equals("act", StringComparison.OrdinalIgnoreCase) && targs is not null)
             {
+                actPace = (targs["pace"]?.GetValue<string?>() ?? "normal").Trim().ToLowerInvariant();
+                actPaceMs = Math.Clamp(targs["pace_ms"]?.GetValue<int?>() ?? 20, 10, 60);
+                // Strip bridge-only pacing properties so NexusWindows ("additionalProperties": false) never rejects them
+                targs.Remove("pace");
+                targs.Remove("pace_ms");
                 NormalizeActArguments(targs);
             }
 
@@ -616,9 +644,17 @@ public sealed class McpBridgeServer : IAsyncDisposable
 
             var toolSw = Stopwatch.StartNew();
             _audit.Log("mcp_tool_call", new JsonObject { ["tool"] = tname, ["args"] = targs?.DeepClone() });
-            var resp = isAct
-                ? await ForwardActWithClickPacingAsync(@params, targs!, idNode, ct)
-                : await _backend.ForwardRequestAsync("tools/call", @params, idNode, ct);
+            bool ranNativeBurst = false;
+            JsonObject resp;
+            if (isAct)
+            {
+                var effectivePace = sensitiveScope is not null ? "normal" : actPace;
+                (resp, ranNativeBurst) = await ForwardActWithClickPacingAsync(@params, targs!, idNode, effectivePace, actPaceMs, ct);
+            }
+            else
+            {
+                resp = await _backend.ForwardRequestAsync("tools/call", @params, idNode, ct);
+            }
             toolSw.Stop();
             try { ToolExecutionMeasured?.Invoke(tname, toolSw.ElapsedMilliseconds); } catch { }
 
@@ -653,7 +689,8 @@ public sealed class McpBridgeServer : IAsyncDisposable
                 }
                 else
                 {
-                    InvalidateElementCache();
+                    if (!ranNativeBurst)
+                        InvalidateElementCache();
                     CompactToolResponse(tname, resp);
                     AnnotateVisionImages(resp);
                 }
@@ -1267,19 +1304,36 @@ public sealed class McpBridgeServer : IAsyncDisposable
         return false;
     }
 
-    private async Task<JsonObject> ForwardActWithClickPacingAsync(JsonNode? @params, JsonObject targs, JsonNode idNode, CancellationToken ct)
+    private async Task<(JsonObject Response, bool RanNativeBurst)> ForwardActWithClickPacingAsync(
+        JsonNode? @params,
+        JsonObject targs,
+        JsonNode idNode,
+        string pace,
+        int paceMs,
+        CancellationToken ct)
     {
+        if (string.Equals(pace, "burst", StringComparison.OrdinalIgnoreCase) &&
+            _mouseBurstInjector is not null &&
+            _sensitiveState?.IsActive != true &&
+            targs["foreground"] is JsonValue fgv && fgv.TryGetValue<bool>(out var isFg) && isFg &&
+            TryGetWindowHwnd(targs) is long burstHwnd && burstHwnd > 0 &&
+            TryBuildMouseBurstSteps(targs, burstHwnd, out var burstSteps))
+        {
+            var burstResp = await ExecuteMouseBurstAsync(burstHwnd, targs, burstSteps, paceMs, idNode, ct);
+            return (burstResp, true);
+        }
+
         if (targs["steps"] is not JsonArray actSteps || actSteps.Count < 2)
         {
             EmitOverlayForTool("act", targs);
-            return await _backend.ForwardRequestAsync("tools/call", @params, idNode, ct);
+            return (await _backend.ForwardRequestAsync("tools/call", @params, idNode, ct), false);
         }
 
         var chunks = SplitStepsForConsecutiveClickPacing(actSteps);
         if (chunks.Count <= 1)
         {
             EmitOverlayForTool("act", targs);
-            return await _backend.ForwardRequestAsync("tools/call", @params, idNode, ct);
+            return (await _backend.ForwardRequestAsync("tools/call", @params, idNode, ct), false);
         }
 
         string? latestObservation = null;
@@ -1288,7 +1342,7 @@ public sealed class McpBridgeServer : IAsyncDisposable
         for (int i = 0; i < chunks.Count; i++)
         {
             if (IsStopped)
-                return ErrorResp(idNode, -32000, "Emergency Stop is active. Reset stop state before continuing.");
+                return (ErrorResp(idNode, -32000, "Emergency Stop is active. Reset stop state before continuing."), false);
 
             bool isFinal = i == chunks.Count - 1;
             var chunkArgs = (JsonObject)targs.DeepClone();
@@ -1314,7 +1368,7 @@ public sealed class McpBridgeServer : IAsyncDisposable
             if (!isFinal)
             {
                 if (ShouldAbortPacedAct(lastResp))
-                    return lastResp;
+                    return (lastResp, false);
 
                 var nextObs = lastResp["result"]?["structuredContent"]?["observation"]?.GetValue<string?>();
                 if (!string.IsNullOrWhiteSpace(nextObs))
@@ -1325,7 +1379,278 @@ public sealed class McpBridgeServer : IAsyncDisposable
             }
         }
 
-        return lastResp!;
+        return (lastResp!, false);
+    }
+
+    private (int OriginX, int OriginY) ResolveWindowOrigin(long hwnd)
+    {
+        int ox = 0, oy = 0;
+        lock (_stateLock)
+        {
+            if (_lastElementBounds.TryGetValue($"hwnd:{hwnd}", out var wframe))
+            {
+                ox = Math.Max(0, wframe.X);
+                oy = Math.Max(0, wframe.Y);
+            }
+        }
+        if (ox == 0 && oy == 0 && WindowRectResolver?.Invoke(hwnd) is { W: > 0, H: > 0 } wrect)
+        {
+            ox = Math.Max(0, wrect.X);
+            oy = Math.Max(0, wrect.Y);
+        }
+        return (ox, oy);
+    }
+
+    private bool TryBuildMouseBurstSteps(JsonObject targs, long hwnd, out List<MouseBurstStep> result)
+    {
+        result = [];
+        if (targs["steps"] is not JsonArray steps || steps.Count == 0)
+            return false;
+
+        var (ox, oy) = ResolveWindowOrigin(hwnd);
+
+        foreach (var item in steps)
+        {
+            if (item is not JsonObject step) return false;
+            var kindStr = step["kind"]?.GetValue<string?>()?.Trim().ToLowerInvariant() ?? "";
+
+            if (kindStr is "click" or "double_click" or "right_click")
+            {
+                if (!TryExtractStepPoint(step, out int tx, out int ty))
+                    return false;
+
+                var kind = kindStr switch
+                {
+                    "double_click" => MouseBurstKind.DoubleClick,
+                    "right_click" => MouseBurstKind.RightClick,
+                    _ => MouseBurstKind.Click
+                };
+                result.Add(new MouseBurstStep(kind, ox + tx, oy + ty));
+            }
+            else if (kindStr == "drag")
+            {
+                if (!TryExtractJsonPoint(step["from"], out int fx, out int fy) ||
+                    !TryExtractJsonPoint(step["to"], out int tx, out int ty))
+                    return false;
+
+                result.Add(new MouseBurstStep(MouseBurstKind.Drag, ox + fx, oy + fy, ox + tx, oy + ty));
+            }
+            else
+            {
+                return false;
+            }
+        }
+
+        return result.Count > 0;
+    }
+
+    private static bool TryExtractStepPoint(JsonObject step, out int x, out int y)
+    {
+        x = 0;
+        y = 0;
+
+        if (TryExtractJsonPoint(step["point"], out x, out y))
+            return true;
+
+        if (TryGetNumericInt(step["x"]) is int px && TryGetNumericInt(step["y"]) is int py)
+        {
+            x = px;
+            y = py;
+            return true;
+        }
+
+        var target = step["target"]?.ToJsonString()?.Trim('"') ?? "";
+        return TryParseCoordinateString(target, out x, out y);
+    }
+
+    private static bool TryExtractJsonPoint(JsonNode? node, out int x, out int y)
+    {
+        x = 0;
+        y = 0;
+        if (node is JsonObject obj &&
+            TryGetNumericInt(obj["x"]) is int ox &&
+            TryGetNumericInt(obj["y"]) is int oy)
+        {
+            x = ox;
+            y = oy;
+            return true;
+        }
+        if (node is JsonValue val && val.TryGetValue<string>(out var str))
+            return TryParseCoordinateString(str, out x, out y);
+        return false;
+    }
+
+    private static bool TryParseCoordinateString(string? raw, out int x, out int y)
+    {
+        x = 0;
+        y = 0;
+        if (string.IsNullOrWhiteSpace(raw) || !raw.Contains(',')) return false;
+        var parts = raw.Split(',');
+        if (parts.Length != 2) return false;
+        if (double.TryParse(parts[0].Trim(), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out double dx) &&
+            double.TryParse(parts[1].Trim(), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out double dy))
+        {
+            x = (int)Math.Round(dx);
+            y = (int)Math.Round(dy);
+            return true;
+        }
+        return false;
+    }
+
+    private static int? TryGetNumericInt(JsonNode? node)
+    {
+        if (node is not JsonValue val) return null;
+        if (val.TryGetValue<int>(out var i)) return i;
+        if (val.TryGetValue<double>(out var d)) return (int)Math.Round(d);
+        if (val.TryGetValue<string>(out var s) &&
+            double.TryParse(s, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var parsed))
+            return (int)Math.Round(parsed);
+        return null;
+    }
+
+    private async Task<JsonObject> ExecuteMouseBurstAsync(
+        long hwnd,
+        JsonObject targs,
+        IReadOnlyList<MouseBurstStep> steps,
+        int paceMs,
+        JsonNode idNode,
+        CancellationToken ct)
+    {
+        var first = steps[0];
+        SafeRaiseOverlayIntent(new OverlayIntent(
+            $"burst ×{steps.Count}",
+            Math.Max(0, first.ScreenX - 24),
+            Math.Max(0, first.ScreenY - 24),
+            48,
+            48,
+            ControlType: null,
+            StepNumber: NextTurnStep(),
+            Verb: "burst",
+            Mood: CursorMood.Acting));
+
+        _audit.Log("mcp_mouse_burst", new JsonObject
+        {
+            ["hwnd"] = hwnd,
+            ["steps"] = steps.Count,
+            ["pace_ms"] = paceMs
+        });
+
+        var res = await _mouseBurstInjector!.SendBurstAsync(
+            hwnd,
+            steps,
+            paceMs,
+            () => IsStopped,
+            pulse => SafeRaiseBurstStepPulse(pulse),
+            ct);
+
+        InvalidateElementCache();
+
+        bool failed = res.FailedStepIndex.HasValue;
+        var thenMode = (targs["then"]?.GetValue<string?>() ?? "elements").Trim().ToLowerInvariant();
+        int settleMs = Math.Clamp(targs["settle_ms"]?.GetValue<int?>() ?? 0, 0, 2500);
+
+        var summaryObj = new JsonObject
+        {
+            ["pace"] = "burst",
+            ["ok"] = !failed,
+            ["executedSteps"] = res.ExecutedSteps,
+            ["totalSteps"] = steps.Count,
+            ["paceMs"] = paceMs
+        };
+        if (res.FailedStepIndex.HasValue)
+            summaryObj["failedStepIndex"] = res.FailedStepIndex.Value;
+        if (!string.IsNullOrWhiteSpace(res.Reason))
+            summaryObj["reason"] = res.Reason;
+        if (res.AbortedByFocusChange)
+            summaryObj["abortedByFocusChange"] = true;
+        if (res.AbortedByStop)
+            summaryObj["abortedByStop"] = true;
+
+        var contentArr = new JsonArray();
+        string? uiaAfter = null;
+
+        bool shouldObserve = !res.AbortedByStop && (failed || !string.Equals(thenMode, "none", StringComparison.OrdinalIgnoreCase));
+        if (shouldObserve)
+        {
+            if (!failed && settleMs > 0)
+                await Task.Delay(settleMs, ct);
+
+            string lookShow = thenMode switch
+            {
+                "changes" => "changes",
+                "text" => "text",
+                "both" or "image" when _policy.AllowImages || _policy.AllowGuardedVisualFallback => "both",
+                _ => "elements"
+            };
+
+            try
+            {
+                var lookResp = await _backend.ForwardRequestAsync("tools/call", new JsonObject
+                {
+                    ["name"] = "look",
+                    ["arguments"] = new JsonObject
+                    {
+                        ["window"] = hwnd,
+                        ["show"] = lookShow,
+                        ["max_elements"] = 45
+                    }
+                }, new JsonObject { ["internal_mouse_burst_obs"] = true }, ct);
+
+                CacheElementBounds(lookResp);
+                var obsText = ExtractTextFromContent(lookResp);
+                if (!string.IsNullOrWhiteSpace(obsText))
+                {
+                    uiaAfter = obsText.Length > 2600 ? obsText[..2600] + "…" : obsText;
+                    summaryObj["uiaAfter"] = uiaAfter;
+                }
+
+                // Preserve any vision image returned by look(show="both") so AnnotateVisionImages stamps it cleanly
+                if (lookResp["result"]?["content"] is JsonArray lookContent)
+                {
+                    foreach (var item in lookContent)
+                    {
+                        if (item is JsonObject cObj &&
+                            string.Equals(cObj["type"]?.GetValue<string?>(), "image", StringComparison.OrdinalIgnoreCase))
+                        {
+                            contentArr.Add(cObj.DeepClone());
+                        }
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                DiagnosticErrorLogger.Shared.Log("McpBridgeServer.MouseBurstPostObserve", ex);
+            }
+        }
+
+        var textOut = summaryObj.ToJsonString();
+        if (!string.IsNullOrWhiteSpace(uiaAfter))
+            textOut += $"\n[UIA_AFTER]\n{uiaAfter}";
+
+        contentArr.Insert(0, new JsonObject { ["type"] = "text", ["text"] = textOut });
+
+        return new JsonObject
+        {
+            ["jsonrpc"] = "2.0",
+            ["id"] = idNode.DeepClone(),
+            ["result"] = new JsonObject
+            {
+                ["isError"] = failed,
+                ["content"] = contentArr
+            }
+        };
+    }
+
+    private void SafeRaiseBurstStepPulse(MouseBurstPulse pulse)
+    {
+        try
+        {
+            BurstStepPulseRaised?.Invoke(pulse);
+        }
+        catch (Exception ex)
+        {
+            DiagnosticErrorLogger.Shared.Log("McpBridgeServer.BurstStepPulseRaised", ex);
+        }
     }
 
     private static void NormalizeActArguments(JsonObject targs)
@@ -1787,23 +2112,7 @@ public sealed class McpBridgeServer : IAsyncDisposable
             var parts = target.Split(',');
             if (parts.Length == 2 && int.TryParse(parts[0].Trim(), out int tx) && int.TryParse(parts[1].Trim(), out int ty))
             {
-                int ox = 0, oy = 0;
-                if (TryGetWindowHwnd(args) is long thwnd)
-                {
-                    lock (_stateLock)
-                    {
-                        if (_lastElementBounds.TryGetValue($"hwnd:{thwnd}", out var wframe))
-                        {
-                            ox = Math.Max(0, wframe.X);
-                            oy = Math.Max(0, wframe.Y);
-                        }
-                    }
-                    if (ox == 0 && oy == 0 && WindowRectResolver?.Invoke(thwnd) is { W: > 0, H: > 0 } wrect)
-                    {
-                        ox = Math.Max(0, wrect.X);
-                        oy = Math.Max(0, wrect.Y);
-                    }
-                }
+                var (ox, oy) = TryGetWindowHwnd(args) is long thwnd ? ResolveWindowOrigin(thwnd) : (0, 0);
                 int sx = ox + tx;
                 int sy = oy + ty;
                 rect = (Math.Max(0, sx - 24), Math.Max(0, sy - 24), 48, 48);
