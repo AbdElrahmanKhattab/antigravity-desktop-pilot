@@ -318,7 +318,7 @@
                             </StackPanel>
                         </StackPanel>
                         <Border Background="#0F1B30" BorderBrush="#1D3354" BorderThickness="1" CornerRadius="6" Padding="8,4" HorizontalAlignment="Left">
-                            <TextBlock x:Name="VersionBadgeText" Text="Setup Wizard · v1.3.0" Foreground="#94A3B8" FontFamily="Consolas" FontSize="10.8"/>
+                            <TextBlock x:Name="VersionBadgeText" Text="Setup Wizard · v1.3.5" Foreground="#94A3B8" FontFamily="Consolas" FontSize="10.8"/>
                         </Border>
                     </StackPanel>
 
