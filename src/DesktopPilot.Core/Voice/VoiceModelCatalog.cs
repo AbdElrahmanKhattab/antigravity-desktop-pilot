@@ -77,6 +77,14 @@ public static class VoiceModelCatalog
     public const string DefaultEnglishTtsProviderId = TtsProviderEdge;
     public const string DefaultEnglishVoiceId = "en-US-AndrewMultilingualNeural";
 
+    public static ModelArtifactSpec PiperWindowsRuntimeArtifact { get; } = new(
+        Id: "piper-windows-x64-runtime",
+        FileName: "piper_windows_amd64.zip",
+        DownloadUrl: "https://github.com/rhasspy/piper/releases/download/2023.11.14-2/piper_windows_amd64.zip",
+        ExpectedSha256: "f3c58906402b24f3a96d92145f58acba6d86c9b5db896d207f78dc80811efcea",
+        SizeBytes: 22_477_236,
+        RelativeSubDir: "tts\\piper\\runtime");
+
     public static string DefaultModelsRoot => Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
         "AntigravityDesktopPilot",

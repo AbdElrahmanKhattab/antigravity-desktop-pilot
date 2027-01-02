@@ -64,8 +64,10 @@ public sealed class McpBridgeServer : IAsyncDisposable
     private readonly Dictionary<string, string> _checkedAppVersions = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<long, string> _hwndAppNames = new();
     private readonly List<TurnToolTraceEntry> _turnTrace = new();
+    private readonly Queue<string> _liveSteeringQueue = new();
     private string? _lastTurnAppName;
     private string? _lastTurnAppVersion;
+    private long? _lastActiveHwnd;
     private readonly object _stateLock = new();
     private Task? _acceptTask;
     private int _imagesUsedThisTurn;
@@ -90,6 +92,7 @@ public sealed class McpBridgeServer : IAsyncDisposable
     public event Action<string, long>? ToolExecutionMeasured;
     public event Action<string>? SensitiveSessionPaused;
     public event Action<string>? ScopeExpansionRequested;
+    public event Action<string>? LiveSteeringDelivered;
     public Func<string, string, Task<bool>>? ConfirmIrreversibleAsync { get; set; }
     public Func<string, string, bool, Task<ApprovalDecision>>? ConfirmWithLeaseAsync { get; set; }
     public Action<long>? LaunchedWindowActivated { get; set; }
@@ -162,12 +165,54 @@ public sealed class McpBridgeServer : IAsyncDisposable
             _lastElementBounds.Clear();
             _hwndAppNames.Clear();
             _turnTrace.Clear();
+            _liveSteeringQueue.Clear();
             _lastTurnAppName = null;
             _lastTurnAppVersion = null;
+            _lastActiveHwnd = null;
         }
         ResetTurnState();
         if (_audit.IsSensitiveMode)
             _audit.EndSensitiveSession(calls);
+    }
+
+    public bool HasPendingLiveSteering
+    {
+        get { lock (_stateLock) return _liveSteeringQueue.Count > 0; }
+    }
+
+    public long? LastActiveHwnd
+    {
+        get { lock (_stateLock) return _lastActiveHwnd; }
+    }
+
+    public string? LastTurnAppName
+    {
+        get { lock (_stateLock) return _lastTurnAppName; }
+    }
+
+    public void EnqueueLiveSteering(string directive)
+    {
+        if (string.IsNullOrWhiteSpace(directive)) return;
+        var text = directive.Trim();
+        if (_sensitiveState?.ActiveScope is { } scope && scope.RedactionOptions.RedactPrompts)
+            text = _sensitiveState.Redactor.Redact(text, scope.RedactionOptions);
+        lock (_stateLock)
+        {
+            if (_liveSteeringQueue.Count < 8)
+                _liveSteeringQueue.Enqueue(text);
+        }
+        _audit.Log("mcp_live_steering_queued", new JsonObject { ["length"] = text.Length });
+    }
+
+    public IReadOnlyList<string> DrainLiveSteering()
+    {
+        lock (_stateLock)
+        {
+            if (_liveSteeringQueue.Count == 0) return Array.Empty<string>();
+            var items = _liveSteeringQueue.ToList();
+            _liveSteeringQueue.Clear();
+            return items;
+        }
     }
 
     public void ResetTurnState()
@@ -180,8 +225,10 @@ public sealed class McpBridgeServer : IAsyncDisposable
             _consecutiveSameCalls = 0;
             _foregroundLeasedWindows.Clear();
             _turnTrace.Clear();
+            _liveSteeringQueue.Clear();
             _lastTurnAppName = null;
             _lastTurnAppVersion = null;
+            _lastActiveHwnd = null;
         }
     }
 
@@ -617,12 +664,16 @@ public sealed class McpBridgeServer : IAsyncDisposable
 
             if (tname.Equals("key_burst", StringComparison.OrdinalIgnoreCase))
             {
-                return await HandleKeyBurstAsync(idNode, targs, ct);
+                var kbResp = await HandleKeyBurstAsync(idNode, targs, ct);
+                AppendPendingLiveSteering(kbResp);
+                return kbResp;
             }
 
             if (tname.Equals("repeat_until", StringComparison.OrdinalIgnoreCase))
             {
-                return await HandleRepeatUntilAsync(idNode, targs, ct);
+                var ruResp = await HandleRepeatUntilAsync(idNode, targs, ct);
+                AppendPendingLiveSteering(ruResp);
+                return ruResp;
             }
 
             if (tname.Equals("screen_write", StringComparison.OrdinalIgnoreCase))
@@ -726,10 +777,49 @@ public sealed class McpBridgeServer : IAsyncDisposable
                 RecordTurnTrace(tname, targs, resp, ranNativeBurst: false);
             }
 
+            if (TryGetWindowHwnd(targs) is long activeHwnd && activeHwnd > 0)
+            {
+                lock (_stateLock) _lastActiveHwnd = activeHwnd;
+            }
+
+            AppendPendingLiveSteering(resp);
             return resp;
         }
 
         return await _backend.ForwardRequestAsync(method, @params, idNode, ct);
+    }
+
+    private void AppendPendingLiveSteering(JsonObject resp)
+    {
+        var directives = DrainLiveSteering();
+        if (directives.Count == 0) return;
+
+        var combined = string.Join("\n", directives);
+        var banner = $"\n\n[LIVE_USER_STEERING — APPLY IMMEDIATELY WITHOUT STOPPING CURRENT TASK]\n{combined}";
+
+        if (resp["result"] is JsonObject result)
+        {
+            if (result["content"] is not JsonArray contentArr)
+            {
+                contentArr = new JsonArray();
+                result["content"] = contentArr;
+            }
+
+            var firstText = contentArr.OfType<JsonObject>()
+                .FirstOrDefault(c => string.Equals(c["type"]?.GetValue<string?>(), "text", StringComparison.OrdinalIgnoreCase));
+            if (firstText is not null)
+            {
+                var existing = firstText["text"]?.GetValue<string?>() ?? "";
+                firstText["text"] = existing + banner;
+            }
+            else
+            {
+                contentArr.Add(new JsonObject { ["type"] = "text", ["text"] = banner.TrimStart() });
+            }
+        }
+
+        _audit.Log("mcp_live_steering_delivered", new JsonObject { ["count"] = directives.Count });
+        try { LiveSteeringDelivered?.Invoke(combined); } catch { }
     }
 
     private bool ValidateActStepsInScope(JsonObject targs, SensitiveScope scope, out string reason)

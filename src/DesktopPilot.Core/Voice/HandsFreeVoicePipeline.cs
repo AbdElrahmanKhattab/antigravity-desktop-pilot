@@ -152,10 +152,50 @@ public sealed class HandsFreeVoiceEngine
     private int _silenceMs;
     private int _consecutiveBargeInFrames;
     private DateTimeOffset _followUpExpiresUtc = DateTimeOffset.MinValue;
+    private DateTimeOffset _echoCooldownUntilUtc = DateTimeOffset.MinValue;
+    private bool _isPilotSpeaking;
     private string? _micOwner;
+
+    public const int DefaultEchoTailCooldownMs = 350;
 
     public HandsFreeState State { get; private set; } = HandsFreeState.Off;
     public bool IsPilotBusy { get; set; }
+    public bool AllowVoiceBargeInWhileSpeaking { get; set; }
+    public int EchoTailCooldownMs { get; set; } = DefaultEchoTailCooldownMs;
+
+    public bool IsPilotSpeaking
+    {
+        get { lock (_lock) return _isPilotSpeaking; }
+        set => SetPilotSpeaking(value, DateTimeOffset.UtcNow);
+    }
+
+    public void SetPilotSpeaking(bool speaking, DateTimeOffset nowUtc)
+    {
+        lock (_lock)
+        {
+            if (_isPilotSpeaking && !speaking)
+            {
+                _echoCooldownUntilUtc = nowUtc.AddMilliseconds(Math.Max(0, EchoTailCooldownMs));
+                _preBuffer.Clear();
+            }
+            else if (speaking)
+            {
+                _preBuffer.Clear();
+                if (_activeUtterance is not null)
+                {
+                    _activeUtterance.Dispose();
+                    _activeUtterance = null;
+                    _speechMs = 0;
+                    _silenceMs = 0;
+                    if (State == HandsFreeState.CapturingSpeech)
+                        State = HandsFreeState.Listening;
+                }
+            }
+            _isPilotSpeaking = speaking;
+            _consecutiveBargeInFrames = 0;
+        }
+    }
+
     public AdaptiveNoiseFloor NoiseFloor => _noiseFloor;
 
     public HandsFreeVoiceEngine(
@@ -233,9 +273,12 @@ public sealed class HandsFreeVoiceEngine
             if (State == HandsFreeState.FollowUpWindow && nowUtc > _followUpExpiresUtc)
                 State = HandsFreeState.Listening;
 
-            if (IsPilotBusy)
+            // Strict Speaker-Safe Echo Guard: while Pilot TTS is speaking (or during the 350ms room echo tail),
+            // suppress Hands-Free mic capture so regular speakers never self-trigger or cause fake barge-in.
+            // If the user explicitly enabled Headphones Barge-In, allow loud intentional speech to trigger barge-in.
+            if (_isPilotSpeaking)
             {
-                if (_noiseFloor.IsBargeIn(rms))
+                if (AllowVoiceBargeInWhileSpeaking && _noiseFloor.IsBargeIn(rms))
                 {
                     _consecutiveBargeInFrames++;
                     if (_consecutiveBargeInFrames >= 2)
@@ -248,10 +291,18 @@ public sealed class HandsFreeVoiceEngine
                 {
                     _consecutiveBargeInFrames = 0;
                 }
-                _preBuffer.Write(pcm);
                 return new HandsFreeFrameResult(false, null, false, rms);
             }
 
+            if (nowUtc < _echoCooldownUntilUtc)
+            {
+                _consecutiveBargeInFrames = 0;
+                return new HandsFreeFrameResult(false, null, false, rms);
+            }
+
+            // When Pilot is busy executing tools (not speaking), continue capturing utterances normally
+            // so the 0-token VoiceAddressGate can distinguish room chatter vs Live Steering / Detour / Stop
+            // without blindly cancelling the active turn.
             _consecutiveBargeInFrames = 0;
             bool speech = _noiseFloor.IsSpeech(rms);
 

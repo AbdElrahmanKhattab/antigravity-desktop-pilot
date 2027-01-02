@@ -116,8 +116,9 @@ public sealed class VoicePhase4Tests
         Assert.True(engine.IsInFollowUpWindow(t0.AddSeconds(3)));
         Assert.False(engine.IsInFollowUpWindow(t0.AddSeconds(6)));
 
-        // Barge-in requires 2 consecutive loud frames while Pilot is busy
-        engine.IsPilotBusy = true;
+        // Headphones barge-in requires 2 consecutive loud frames while Pilot is speaking
+        engine.AllowVoiceBargeInWhileSpeaking = true;
+        engine.SetPilotSpeaking(true, t0.AddSeconds(7));
         var loud = MakePcmChunk(100, 6000);
         var r1 = engine.ProcessPcmChunk(loud, t0.AddSeconds(7));
         Assert.False(r1.BargeInTriggered); // single transient click ignored

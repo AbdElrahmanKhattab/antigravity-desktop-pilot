@@ -46,6 +46,12 @@ public partial class App : System.Windows.Application
     private string _lastDeltaText = "--";
     private TaskAnalyticsStore? _analytics;
     private WhisperNetVoiceProvider? _voice;
+    private VoiceOutputCoordinator? _tts;
+    private readonly SentenceStreamBuffer _ttsSentenceBuffer = new();
+    private readonly TaskDetourStack _detourStack = new();
+    private CancellationTokenSource? _liveSteeringFallbackCts;
+    private volatile bool _turnSpeakActive;
+    private string? _activeTurnRawGoal;
     private WinMmAudioRecorder? _recorder;
     private readonly HandsFreeVoiceEngine _handsFreeEngine = new();
     private WinMmAudioRecorder? _handsFreeRecorder;
@@ -197,6 +203,24 @@ public partial class App : System.Windows.Application
             isSensitiveSessionActive: () => _sensitiveState?.IsActive == true);
         if (_voice.IsAvailable) _ = _voice.WarmUpAsync();
 
+        _handsFreeEngine.AllowVoiceBargeInWhileSpeaking = _prefs.AllowVoiceBargeInWhileSpeaking;
+        _tts = new VoiceOutputCoordinator(
+            [
+                new EdgeNeuralTtsProvider(),
+                new PiperTtsProvider(),
+                new KokoroTtsProvider(),
+                new WindowsBuiltInTtsProvider()
+            ],
+            new Win32RamAudioPlayer());
+        _tts.SpeakingStateChanged += speaking =>
+        {
+            _handsFreeEngine.SetPilotSpeaking(speaking, DateTimeOffset.UtcNow);
+            if (speaking)
+                SyncHudState(HudOrbState.Speak, "SPEAKING");
+            else if (!_turnActive && _bridge?.IsStopped != true)
+                SyncHudState(HudOrbState.Idle, _sensitiveState?.IsActive == true ? "SENSITIVE STANDBY" : "STANDBY");
+        };
+
         _overlay = new OverlayWindow();
         _overlay.DoubleEscStopRequested += TriggerEmergencyStop;
         _overlay.Show();
@@ -320,6 +344,12 @@ public partial class App : System.Windows.Application
                 _pill.SetFooter($"MCP: Ready ({count} tools) | Visual: {(_policy.AllowGuardedVisualFallback ? "ON" : "OFF")} | Toggle: {_hotkeys.ActiveToggleHotkey} | PTT: {_hotkeys.ActivePttHotkey} | E-Stop: {_hotkeys.ActiveStopHotkey}");
             };
             _bridge.ToolExecutionMeasured += (toolName, ms) => _activeTurnTelemetry?.RecordToolExecution(toolName, ms);
+            _bridge.LiveSteeringDelivered += directive =>
+            {
+                CancelLiveSteeringFallbackTimer();
+                _hudFeed.AddAction("steer", $"Delivered: {(directive.Length > 60 ? directive[..60] + "…" : directive)}");
+                _pill?.AddStepChip("steered");
+            };
             _bridge.ConfirmWithLeaseAsync = (_, reason, canLease) =>
                 _isHudOpen && _hudWindow is { } hud
                     ? hud.RequestApprovalDecisionAsync(reason, canLease, _sensitiveState?.IsActive == true)
@@ -336,6 +366,11 @@ public partial class App : System.Windows.Application
                 if (_activeTurnBuffer is null) return;
                 _activeTurnBuffer.Append(chunk);
                 _pill.SetOutput(_activeTurnBuffer.ToString());
+                if (_turnSpeakActive && _tts is not null)
+                {
+                    foreach (var sentence in _ttsSentenceBuffer.Append(chunk))
+                        _tts.EnqueueSentence(sentence, _prefs, _sensitiveState?.IsActive == true);
+                }
             };
             _acp.ThoughtChunkReceived += thought =>
             {
@@ -777,6 +812,9 @@ public partial class App : System.Windows.Application
             await EndSensitiveSessionAsync();
             return;
         }
+        _tts?.InterruptImmediately();
+        _detourStack.Clear();
+        CancelLiveSteeringFallbackTimer();
         _bridge?.SetSessionAutoAllow(false);
         _overlay?.ClearAllVisuals();
         _pill.SetState("Resetting…", "#F59E0B", readyForInput: false, isThinkingOrActing: true);
@@ -819,7 +857,9 @@ public partial class App : System.Windows.Application
         _pill.SetFooter($"MCP: {_mcpToolCount} tools | Visual: {(_policy.AllowGuardedVisualFallback ? "ON" : "OFF")} | Toggle: {_hotkeys.ActiveToggleHotkey} | PTT: {_hotkeys.ActivePttHotkey} | E-Stop: {_hotkeys.ActiveStopHotkey}");
     }
 
-    private async Task HandlePromptAsync(string prompt)
+    private Task HandlePromptAsync(string prompt) => HandlePromptAsync(prompt, triggeredByVoice: false);
+
+    private async Task HandlePromptAsync(string prompt, bool triggeredByVoice)
     {
         if (_acp is null || _bridge is null || _pill is null || _overlay is null || _nexusHost is null) return;
 
@@ -891,6 +931,11 @@ public partial class App : System.Windows.Application
 
         _turnActive = true;
         _handsFreeEngine.IsPilotBusy = true;
+        _activeTurnRawGoal = prompt;
+        _tts?.InterruptImmediately();
+        _ttsSentenceBuffer.Reset();
+        _turnSpeakActive = VoiceOutputCoordinator.ShouldSpeakForTurn(_prefs, triggeredByVoice);
+        CancelLiveSteeringFallbackTimer();
         var tcs = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         _activeTurnTask = tcs.Task;
 
@@ -957,8 +1002,15 @@ public partial class App : System.Windows.Application
             }
 
             prompt = AdhdPromptFormatter.Apply(prompt, _prefs.AdhdModeEnabled);
-            var (stopReason, usage) = await _acp.SendPromptAsync(prompt, activeProcessName: activeProcessName);
+            var voiceHint = AcpSessionClient.BuildVoiceReplyHint(_prefs.TtsReplyLanguage, _prefs.TtsStyle, _turnSpeakActive);
+            var (stopReason, usage) = await _acp.SendPromptAsync(prompt, activeProcessName: activeProcessName, voiceReplyHint: voiceHint);
             turnSw.Stop();
+
+            if (_turnSpeakActive && _tts is not null && _bridge?.IsStopped != true)
+            {
+                foreach (var tailSentence in _ttsSentenceBuffer.Flush())
+                    _tts.EnqueueSentence(tailSentence, _prefs, _sensitiveState?.IsActive == true);
+            }
 
             bool inSensitive = _sensitiveState?.IsActive == true;
             var activeModelId = _acp.ActiveModel;
@@ -1146,11 +1198,69 @@ public partial class App : System.Windows.Application
             _activeTurnBuffer = null;
             _activeTurnTelemetry = null;
             _turnActive = false;
+            _turnSpeakActive = false;
+            _activeTurnRawGoal = null;
+            CancelLiveSteeringFallbackTimer();
             _handsFreeEngine.IsPilotBusy = false;
             if (_handsFreeActive)
                 _handsFreeEngine.OpenFollowUpWindow(DateTimeOffset.UtcNow);
             tcs.TrySetResult();
+
+            // Hybrid Detour Auto-Resume safety net: if a detour turn ended cleanly without resuming on its own, pop & resume
+            if (_bridge?.IsStopped != true && _detourStack.TryPop(out var resumeCheckpoint) && resumeCheckpoint is not null)
+            {
+                var resumePrompt = TaskDetourStack.BuildAutoResumePrompt(resumeCheckpoint);
+                _hudFeed.AddAction("resume", $"Auto-resuming: {resumeCheckpoint.ActiveAppName ?? "previous task"}");
+                _ = Dispatcher.InvokeAsync(async () => await HandlePromptAsync(resumePrompt, triggeredByVoice: triggeredByVoice));
+            }
         }
+    }
+
+    private void CancelLiveSteeringFallbackTimer()
+    {
+        var prev = Interlocked.Exchange(ref _liveSteeringFallbackCts, null);
+        if (prev is not null)
+        {
+            try { prev.Cancel(); } catch { }
+            prev.Dispose();
+        }
+    }
+
+    private void QueueLiveSteeringWithFallback(string directive, bool triggeredByVoice)
+    {
+        if (_bridge is null) return;
+        _bridge.EnqueueLiveSteering(directive);
+        _hudFeed.AddAction("steer", $"Queued: {(directive.Length > 60 ? directive[..60] + "…" : directive)}");
+        _overlay?.ShowTopStatus("steering queued…", CursorMood.Thinking, stepNumber: 0, showEscHint: true);
+
+        CancelLiveSteeringFallbackTimer();
+        var fallbackCts = new CancellationTokenSource();
+        _liveSteeringFallbackCts = fallbackCts;
+        var currentGoal = _activeTurnRawGoal ?? "";
+
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                await Task.Delay(6000, fallbackCts.Token);
+                if (fallbackCts.IsCancellationRequested || !_turnActive || _bridge?.HasPendingLiveSteering != true)
+                    return;
+
+                // No MCP tool ran within 6s (e.g. model stuck thinking) -> cleanly fall back to Cancel-and-Continue
+                var drained = _bridge.DrainLiveSteering();
+                if (drained.Count == 0) return;
+                var combined = string.Join("\n", drained);
+                var continuation = string.IsNullOrWhiteSpace(currentGoal)
+                    ? combined
+                    : $"Continue your current task (\"{currentGoal}\") with this immediate adjustment:\n{combined}";
+                await Dispatcher.InvokeAsync(async () => await HandlePromptAsync(continuation, triggeredByVoice: triggeredByVoice));
+            }
+            catch (OperationCanceledException) { }
+            catch (Exception ex)
+            {
+                DiagnosticErrorLogger.Shared.Log("LiveSteeringFallback", ex);
+            }
+        });
     }
 
     private void TogglePill() => _pill?.ToggleModal();
@@ -1173,7 +1283,7 @@ public partial class App : System.Windows.Application
                 {
                     _hudFeed.SetLiveVoiceTranscript(text);
                     SyncHudState(HudOrbState.Wake, "VOICE RECEIVED");
-                    await HandlePromptAsync(text);
+                    await HandlePromptAsync(text, triggeredByVoice: true);
                 }
                 else
                 {
@@ -1213,6 +1323,7 @@ public partial class App : System.Windows.Application
 
         try
         {
+            _tts?.InterruptImmediately();
             _recorder ??= new WinMmAudioRecorder();
             _recorder.Start();
             _pill.SetRecordingMode(true);
@@ -1616,26 +1727,73 @@ public partial class App : System.Windows.Application
     private void OnHandsFreePcmChunk(byte[] chunk, int length)
     {
         if (!_handsFreeActive) return;
-        var res = _handsFreeEngine.ProcessPcmChunk(chunk.AsSpan(0, length), DateTimeOffset.UtcNow);
-        if (res.BargeInTriggered && _turnActive)
+        var nowUtc = DateTimeOffset.UtcNow;
+        var res = _handsFreeEngine.ProcessPcmChunk(chunk.AsSpan(0, length), nowUtc);
+        if (res.BargeInTriggered)
         {
-            _ = _acp?.CancelAsync();
+            _tts?.InterruptImmediately();
             return;
         }
 
         if (res.UtteranceReady && res.WavStream is { } wav)
         {
+            bool inFollowUp = _handsFreeEngine.IsInFollowUpWindow(nowUtc);
             _ = Task.Run(async () =>
             {
                 using (wav)
                 {
                     if (_voice is null) return;
                     var text = await _voice.TranscribeWavStreamAsync(wav);
-                    if (!string.IsNullOrWhiteSpace(text))
+                    if (string.IsNullOrWhiteSpace(text)) return;
+
+                    var decision = VoiceAddressGate.Classify(
+                        text,
+                        isTaskActive: _turnActive,
+                        inFollowUpWindow: inFollowUp,
+                        hasPendingResume: _detourStack.HasPendingResume,
+                        wakeWordsCsv: _prefs.WakeWords,
+                        strictWakeWordOnly: _sensitiveState?.IsActive == true);
+
+                    switch (decision.Kind)
                     {
-                        _hudFeed.SetLiveVoiceTranscript(text);
-                        SyncHudState(HudOrbState.Wake, "VOICE RECEIVED");
-                        await Dispatcher.InvokeAsync(async () => await HandlePromptAsync(text));
+                        case VoiceDirectiveKind.Ignore:
+                            return;
+
+                        case VoiceDirectiveKind.Stop:
+                            _tts?.InterruptImmediately();
+                            _detourStack.Clear();
+                            if (_turnActive)
+                                _ = _acp?.CancelAsync();
+                            return;
+
+                        case VoiceDirectiveKind.CancelPendingResume:
+                            _detourStack.Clear();
+                            _hudFeed.AddAction("resume", "Cancelled pending task resume");
+                            return;
+
+                        case VoiceDirectiveKind.LiveSteering:
+                            _hudFeed.SetLiveVoiceTranscript(decision.CleanedText);
+                            QueueLiveSteeringWithFallback(decision.CleanedText, triggeredByVoice: true);
+                            return;
+
+                        case VoiceDirectiveKind.DetourAndResume:
+                            _hudFeed.SetLiveVoiceTranscript(decision.CleanedText);
+                            var checkpoint = new TaskCheckpoint(
+                                OriginalGoal: _activeTurnRawGoal ?? "previous task",
+                                ActiveAppName: _bridge?.LastTurnAppName,
+                                ActiveHwnd: _bridge?.LastActiveHwnd,
+                                PausedAtUtc: DateTimeOffset.UtcNow);
+                            _detourStack.Push(checkpoint);
+                            QueueLiveSteeringWithFallback(
+                                TaskDetourStack.BuildDetourInjectionText(decision.CleanedText, checkpoint),
+                                triggeredByVoice: true);
+                            return;
+
+                        case VoiceDirectiveKind.NewPrompt:
+                            _hudFeed.SetLiveVoiceTranscript(decision.CleanedText);
+                            SyncHudState(HudOrbState.Wake, "VOICE RECEIVED");
+                            await Dispatcher.InvokeAsync(async () => await HandlePromptAsync(decision.CleanedText, triggeredByVoice: true));
+                            return;
                     }
                 }
             });
@@ -1674,6 +1832,9 @@ public partial class App : System.Windows.Application
     private Task ExecuteEmergencyStopAsync() => _emergencyStop.ExecuteAsync(
         stopBridgeAndRevokeLeases: () =>
         {
+            _tts?.InterruptImmediately();
+            _detourStack.Clear();
+            CancelLiveSteeringFallbackTimer();
             if (_bridge is not null)
             {
                 _bridge.IsStopped = true;
@@ -1732,6 +1893,8 @@ public partial class App : System.Windows.Application
             await EndSensitiveSessionAsync();
         }
         StopHandsFreeVoiceAndWipe();
+        CancelLiveSteeringFallbackTimer();
+        _tts?.Dispose();
         _hotkeys?.Dispose();
         _tray?.Dispose();
         _recorder?.Dispose();

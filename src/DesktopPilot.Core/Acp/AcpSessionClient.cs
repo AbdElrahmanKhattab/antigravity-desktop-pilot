@@ -5,6 +5,7 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using DesktopPilot.Core.Memory;
 using DesktopPilot.Core.Safety;
+using DesktopPilot.Core.Voice;
 
 namespace DesktopPilot.Core.Acp;
 
@@ -67,7 +68,8 @@ public sealed class AcpSessionClient : IAsyncDisposable
         "6. NO REDUNDANT LOOKS: When `act`, `launch`, or `key_burst(observe_after=true)` already returned updated UIA (`[UIA_AFTER]`), act directly on it without an extra `look`.\n" +
         "7. SKYDIVE OVERLAY: Use `screen_write` (supports `top_left`, `top_right`, `bottom_left`, `bottom_right`, `upper_center`, `center`, `top`, `bottom`; each call automatically replaces the previous box) and `pilot_cursor`; `screen_clear` to clear. Never use `run_command`/`Stop-Process` for GUI apps.\n" +
         "8. TIME-AWARE / CLOCK PRESSURE: When a task or game has a visible timer/countdown (e.g. Rapid/Blitz chess, timed quiz/form), watch the remaining clock on every observation. Under clock pressure (or <3 min remaining), keep thinking ultra-brief, use short `settle_ms` (600–800 ms, never 2000+ ms), skip extra `screen_write` / narration unless explicitly requested, and prioritize fast, verified single-call actions.\n" +
-        "9. CANVAS & DRAWING APPS (Paint, Figma, editors): Always visually verify after Undo or Clear — one `ctrl+z` only undoes ONE stroke (repeat `ctrl+z` or use `ctrl+a` + `Delete` until clean). Selecting/clearing (`ctrl+a` or Select tool) leaves the Select tool active — ALWAYS re-select the Brush/Pencil/Shape tool before dragging to draw. Check for leftover strokes before starting a new drawing. If asked to draw an unfamiliar character or object (e.g. Krabby Patty, logo), briefly check a visual reference online first if unsure how it looks.";
+        "9. CANVAS & DRAWING APPS (Paint, Figma, editors): Always visually verify after Undo or Clear — one `ctrl+z` only undoes ONE stroke (repeat `ctrl+z` or use `ctrl+a` + `Delete` until clean). Selecting/clearing (`ctrl+a` or Select tool) leaves the Select tool active — ALWAYS re-select the Brush/Pencil/Shape tool before dragging to draw. Check for leftover strokes before starting a new drawing. If asked to draw an unfamiliar character or object (e.g. Krabby Patty, logo), briefly check a visual reference online first if unsure how it looks.\n" +
+        "10. LIVE USER STEERING & PRIORITY DETOURS: If any tool response includes `[LIVE_USER_STEERING]`, immediately apply the user's live adjustment (e.g. stop writing move explanations, start showing explanations in a box, speed up) WITHOUT restarting the current task from scratch. If it includes `[PRIORITY_DETOUR_AND_RESUME]`, pause your current task, complete the urgent side-task first (e.g. check email/calendar), and immediately return to resume the paused task where you left off.";
     private readonly string _agyPath;
     private readonly string _workspaceDir;
     private readonly AppMemoryStore _memory;
@@ -255,15 +257,36 @@ public sealed class AcpSessionClient : IAsyncDisposable
         return (resolvedHint, string.IsNullOrWhiteSpace(mem) ? null : mem);
     }
 
+    public static string? BuildVoiceReplyHint(string replyLanguage, string ttsStyle, bool voiceOutputActive)
+    {
+        if (!voiceOutputActive) return null;
+        var langRule = VoiceModelCatalog.NormalizeTtsReplyLanguage(replyLanguage) switch
+        {
+            VoiceModelCatalog.TtsReplyArabic => "Reply in natural Egyptian Arabic.",
+            VoiceModelCatalog.TtsReplyEnglish => "Reply in clear, natural English.",
+            _ => "Reply in the same language the user spoke (Egyptian Arabic or English)."
+        };
+        var styleRule = VoiceModelCatalog.NormalizeTtsStyle(ttsStyle) switch
+        {
+            VoiceModelCatalog.TtsStyleNarrate => "Briefly narrate key actions live in 1 short sentence as you go.",
+            VoiceModelCatalog.TtsStyleFull => "Give a complete, natural spoken explanation.",
+            _ => "Keep your spoken reply crisp (1–2 natural sentences) unless the user explicitly asks for a detailed explanation ('اشرحلي' / 'explain')."
+        };
+        return $"[Voice Output Active: {langRule} {styleRule}]";
+    }
+
     public async Task<(string StopReason, AcpUsage? Usage)> SendPromptAsync(
         string userPrompt,
         string? appHint = null,
         CancellationToken ct = default,
-        string? activeProcessName = null)
+        string? activeProcessName = null,
+        string? voiceReplyHint = null)
     {
         if (SessionId is null) throw new InvalidOperationException("ACP session not started.");
 
-        var fullPrompt = userPrompt;
+        var fullPrompt = string.IsNullOrWhiteSpace(voiceReplyHint)
+            ? userPrompt
+            : $"{voiceReplyHint}\n{userPrompt}";
         if (!_rulesSent)
         {
             var rules = IsSensitiveMode
@@ -272,7 +295,7 @@ public sealed class AcpSessionClient : IAsyncDisposable
                   "Redacted values appear as stable placeholders like [PHONE_1], [EMAIL_1], [URL_1], [TERM_1]. " +
                   "Do not attempt shortcuts or actions outside the scope; if you need a wider area, explain what region you need so the user can approve scope expansion."
                 : OperationalRules;
-            fullPrompt = $"{rules}\n\n[User Request]\n{userPrompt}";
+            fullPrompt = $"{rules}\n\n[User Request]\n{fullPrompt}";
             _rulesSent = true;
         }
         if (!IsSensitiveMode)
