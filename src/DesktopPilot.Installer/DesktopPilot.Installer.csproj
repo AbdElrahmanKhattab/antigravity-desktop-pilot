@@ -19,6 +19,7 @@
     <Compile Include="..\DesktopPilot.Core\Voice\IVoiceOutputProvider.cs" Link="Shared\IVoiceOutputProvider.cs" />
     <Compile Include="..\DesktopPilot.Core\Voice\EdgeNeuralTtsProvider.cs" Link="Shared\EdgeNeuralTtsProvider.cs" />
     <Compile Include="..\DesktopPilot.Core\Voice\VoicePreviewService.cs" Link="Shared\VoicePreviewService.cs" />
+    <Compile Include="..\DesktopPilot.Core\Voice\AudioPcmHelper.cs" Link="Shared\AudioPcmHelper.cs" />
     <Compile Include="..\DesktopPilot.App\Native\Win32RamAudioPlayer.cs" Link="Shared\Win32RamAudioPlayer.cs" />
   </ItemGroup>
   <ItemGroup>

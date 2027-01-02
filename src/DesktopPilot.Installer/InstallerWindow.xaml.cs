@@ -51,18 +51,6 @@ public partial class InstallerWindow : Window
 
     private void PopulateVoiceControls()
     {
-        ArabicProviderCombo.Items.Clear();
-        foreach (var p in VoiceModelCatalog.TtsProviders)
-        {
-            ArabicProviderCombo.Items.Add(new ComboBoxItem
-            {
-                Tag = p.Id,
-                Content = p.SupportsArabic ? p.DisplayName : $"{p.DisplayName} [{p.ArabicDisabledTag}]",
-                IsEnabled = p.SupportsArabic,
-                IsSelected = string.Equals(p.Id, VoiceModelCatalog.DefaultArabicTtsProviderId, StringComparison.OrdinalIgnoreCase)
-            });
-        }
-
         EnglishProviderCombo.Items.Clear();
         foreach (var p in VoiceModelCatalog.TtsProviders)
         {
@@ -75,7 +63,6 @@ public partial class InstallerWindow : Window
             });
         }
 
-        RefreshVoicesForCombo(ArabicProviderCombo, ArabicVoiceCombo, "ar", VoiceModelCatalog.DefaultArabicVoiceId);
         RefreshVoicesForCombo(EnglishProviderCombo, EnglishVoiceCombo, "en", VoiceModelCatalog.DefaultEnglishVoiceId);
     }
 
@@ -278,9 +265,6 @@ public partial class InstallerWindow : Window
             voiceCombo.SelectedIndex = 0;
     }
 
-    private void ArabicProviderCombo_SelectionChanged(object sender, SelectionChangedEventArgs e) =>
-        RefreshVoicesForCombo(ArabicProviderCombo, ArabicVoiceCombo, "ar", VoiceModelCatalog.DefaultArabicVoiceId);
-
     private void EnglishProviderCombo_SelectionChanged(object sender, SelectionChangedEventArgs e) =>
         RefreshVoicesForCombo(EnglishProviderCombo, EnglishVoiceCombo, "en", VoiceModelCatalog.DefaultEnglishVoiceId);
 
@@ -310,8 +294,8 @@ public partial class InstallerWindow : Window
         }
         else if (_stepIndex == 2)
         {
-            HeaderTitle.Text = "Speaking Voice (TTS Companion)";
-            HeaderSubtitle.Text = "Mix & match Arabic and English voices — all 22 previews play instantly offline";
+            HeaderTitle.Text = "Speaking Voice (Fast English TTS)";
+            HeaderSubtitle.Text = "Pick your English voice engine — all 10 previews play instantly offline";
             FooterStepHint.Text = "Step 2 of 3 · Zero API keys · RAM-only audio";
         }
         else if (_stepIndex == 3)
@@ -369,9 +353,6 @@ public partial class InstallerWindow : Window
             title.FontWeight = FontWeights.Medium;
         }
     }
-
-    private async void PreviewArabicBtn_Click(object sender, RoutedEventArgs e) =>
-        await TogglePreviewAsync(PreviewArabicBtn, GetSelectedTag(ArabicProviderCombo, "edge"), GetSelectedTag(ArabicVoiceCombo, VoiceModelCatalog.DefaultArabicVoiceId));
 
     private async void PreviewEnglishBtn_Click(object sender, RoutedEventArgs e) =>
         await TogglePreviewAsync(PreviewEnglishBtn, GetSelectedTag(EnglishProviderCombo, "edge"), GetSelectedTag(EnglishVoiceCombo, VoiceModelCatalog.DefaultEnglishVoiceId));
@@ -575,14 +556,12 @@ public partial class InstallerWindow : Window
             EnableAutoUpdateCheck: AutoUpdateCheck.IsChecked == true,
             StartWithWindows: StartupShortcutCheck.IsChecked == true,
             SelectedSttModelId: sttId,
-            SttLanguageMode: GetSelectedTag(SttLangModeCombo, VoiceModelCatalog.SttModeMixed),
+            SttLanguageMode: GetSelectedTag(SttLangModeCombo, VoiceModelCatalog.SttModeEnglish),
             TtsActivationMode: GetSelectedTag(TtsActivationCombo, VoiceModelCatalog.TtsActivationVoiceOnly),
-            ArabicTtsProviderId: GetSelectedTag(ArabicProviderCombo, VoiceModelCatalog.DefaultArabicTtsProviderId),
-            ArabicVoiceId: GetSelectedTag(ArabicVoiceCombo, VoiceModelCatalog.DefaultArabicVoiceId),
             EnglishTtsProviderId: GetSelectedTag(EnglishProviderCombo, VoiceModelCatalog.DefaultEnglishTtsProviderId),
             EnglishVoiceId: GetSelectedTag(EnglishVoiceCombo, VoiceModelCatalog.DefaultEnglishVoiceId),
             TtsSpeechRate: SpeechRateSlider.Value,
-            TtsReplyLanguage: GetSelectedTag(TtsReplyLangCombo, VoiceModelCatalog.TtsReplyMatch),
+            TtsReplyLanguage: VoiceModelCatalog.TtsReplyEnglish,
             TtsStyle: GetSelectedTag(TtsStyleCombo, VoiceModelCatalog.TtsStyleConcise));
 
         _isInstalling = true;
@@ -621,8 +600,8 @@ public partial class InstallerWindow : Window
             FinishSummaryText.Text =
                 $"Installed to: {targetDir}\n" +
                 $"Transcriber (STT): {(downloadStt ? $"{sttId} ({opts.SttLanguageMode})" : "Skipped (add anytime in Settings)")}\n" +
-                $"Speaking Voice (TTS): AR={opts.ArabicTtsProviderId}/{opts.ArabicVoiceId} · EN={opts.EnglishTtsProviderId}/{opts.EnglishVoiceId} ({opts.TtsActivationMode}, {opts.TtsSpeechRate:0.00}×)\n" +
-                $"Offline Previews: All 22 clips installed locally\n" +
+                $"Speaking Voice (TTS): {opts.EnglishTtsProviderId}/{opts.EnglishVoiceId} ({opts.TtsActivationMode}, {opts.TtsSpeechRate:0.00}×)\n" +
+                $"Offline Previews: All 10 English clips installed locally\n" +
                 $"Auto-Update Check: {(opts.EnableAutoUpdateCheck ? "Enabled" : "Disabled")} · Start with Windows: {(opts.StartWithWindows ? "Enabled" : "Disabled")}\n" +
                 (hasAgy
                     ? "Google Antigravity CLI is ready."

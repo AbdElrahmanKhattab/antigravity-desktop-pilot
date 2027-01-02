@@ -80,7 +80,7 @@ public partial class SettingsWindow : Window
         if (NavVoice.IsChecked == true)
         {
             SectionTitle.Text = "Speaking Voice";
-            SectionSubtitle.Text = "Mix & match Arabic and English voices with instant offline previews";
+            SectionSubtitle.Text = "Fast English voice output with lookahead streaming & instant previews";
         }
         else if (NavModels.IsChecked == true)
         {
@@ -110,23 +110,11 @@ public partial class SettingsWindow : Window
         HeadphonesBargeInCheck.IsChecked = p.AllowVoiceBargeInWhileSpeaking;
 
         SelectByTag(TtsActivationCombo, p.TtsActivationMode);
-        SelectByTag(TtsReplyLangCombo, p.TtsReplyLanguage);
         SelectByTag(TtsStyleCombo, p.TtsStyle);
         SpeechRateSlider.Value = VoiceModelCatalog.ClampSpeechRate(p.TtsSpeechRate);
         SpeechRateLabel.Text = $"{SpeechRateSlider.Value:0.00}×";
 
-        ArabicProviderCombo.Items.Clear();
-        foreach (var prov in VoiceModelCatalog.TtsProviders)
-        {
-            ArabicProviderCombo.Items.Add(new ComboBoxItem
-            {
-                Tag = prov.Id,
-                Content = prov.SupportsArabic ? prov.DisplayName : $"{prov.DisplayName} [{prov.ArabicDisabledTag}]",
-                IsEnabled = prov.SupportsArabic,
-                IsSelected = string.Equals(prov.Id, p.ArabicTtsProviderId, StringComparison.OrdinalIgnoreCase)
-            });
-        }
-
+        var (normProvider, normVoice) = VoiceModelCatalog.NormalizeEnglishTtsSelection(p.EnglishTtsProviderId, p.EnglishVoiceId);
         EnglishProviderCombo.Items.Clear();
         foreach (var prov in VoiceModelCatalog.TtsProviders)
         {
@@ -135,12 +123,11 @@ public partial class SettingsWindow : Window
                 Tag = prov.Id,
                 Content = prov.DisplayName,
                 IsEnabled = prov.SupportsEnglish,
-                IsSelected = string.Equals(prov.Id, p.EnglishTtsProviderId, StringComparison.OrdinalIgnoreCase)
+                IsSelected = string.Equals(prov.Id, normProvider, StringComparison.OrdinalIgnoreCase)
             });
         }
 
-        RefreshVoices(ArabicProviderCombo, ArabicVoiceCombo, "ar", p.ArabicVoiceId);
-        RefreshVoices(EnglishProviderCombo, EnglishVoiceCombo, "en", p.EnglishVoiceId);
+        RefreshVoices(EnglishProviderCombo, EnglishVoiceCombo, "en", normVoice);
 
         AdhdModeCheck.IsChecked = p.AdhdModeEnabled;
         VisualFallbackCheck.IsChecked = p.VisualFallbackEnabled;
@@ -355,7 +342,6 @@ public partial class SettingsWindow : Window
 
     private void UpdateOfflineVoiceInstallButtons()
     {
-        UpdateSingleVoiceInstallBtn(ArabicProviderCombo, ArabicVoiceCombo, DownloadArabicVoiceBtn, ArabicVoiceStatusText);
         UpdateSingleVoiceInstallBtn(EnglishProviderCombo, EnglishVoiceCombo, DownloadEnglishVoiceBtn, EnglishVoiceStatusText);
     }
 
@@ -370,7 +356,7 @@ public partial class SettingsWindow : Window
         var vid = GetSelectedTag(voiceCombo, "");
         if (pid == VoiceModelCatalog.TtsProviderPiper)
         {
-            var piper = new PiperTtsProvider();
+            using var piper = new PiperTtsProvider();
             bool ready = piper.IsAvailableForVoice(vid);
             btn.Visibility = Visibility.Visible;
             btn.Content = ready ? "Installed ✓" : "Install (~60 MB)";
@@ -378,23 +364,8 @@ public partial class SettingsWindow : Window
             if (statusText is not null)
             {
                 statusText.Text = ready
-                    ? $"✓ Offline Piper voice ready ({vid})"
-                    : "⚠ Not downloaded yet — click Install (~60 MB), otherwise Pilot falls back to Windows Built-in.";
-                statusText.Foreground = BrushFrom(ready ? "#34D399" : "#F59E0B");
-            }
-        }
-        else if (pid == VoiceModelCatalog.TtsProviderKokoro)
-        {
-            var kokoro = new KokoroTtsProvider();
-            bool ready = kokoro.IsAvailableForVoice(vid);
-            btn.Visibility = Visibility.Visible;
-            btn.Content = ready ? "Installed ✓" : "Install (~119 MB)";
-            btn.IsEnabled = !_isDownloading && !ready;
-            if (statusText is not null)
-            {
-                statusText.Text = ready
-                    ? $"✓ Offline Kokoro-82M pack ready ({vid})"
-                    : "⚠ Not downloaded yet (or outdated v2 runtime) — click Install (~119 MB) to unlock all Kokoro English voices.";
+                    ? $"✓ Resident offline Piper voice ready ({vid} · ~0.5s warm)"
+                    : "⚠ Not downloaded yet — click Install (~60 MB), otherwise Pilot falls back to Windows Built-in (~0.1s).";
                 statusText.Foreground = BrushFrom(ready ? "#34D399" : "#F59E0B");
             }
         }
@@ -403,7 +374,7 @@ public partial class SettingsWindow : Window
             btn.Visibility = Visibility.Collapsed;
             if (statusText is not null)
             {
-                statusText.Text = "✓ Ready (Online Edge Neural · 0 MB · auto-switches offline during Sensitive Session)";
+                statusText.Text = "✓ Ready (Online Edge Neural · ~0.8s pre-warmed + silence-trimmed · 0 MB · auto-switches offline during Sensitive Session)";
                 statusText.Foreground = BrushFrom("#64748B");
             }
         }
@@ -412,16 +383,10 @@ public partial class SettingsWindow : Window
             btn.Visibility = Visibility.Collapsed;
             if (statusText is not null)
             {
-                statusText.Text = "✓ Ready (Windows Built-in offline fallback · 0 MB)";
+                statusText.Text = "✓ Ready (Windows Built-in OneCore · ~0.1s instant offline · 0 MB)";
                 statusText.Foreground = BrushFrom("#64748B");
             }
         }
-    }
-
-    private void ArabicProviderCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
-    {
-        RefreshVoices(ArabicProviderCombo, ArabicVoiceCombo, "ar", _initialPrefs.ArabicVoiceId);
-        UpdateOfflineVoiceInstallButtons();
     }
 
     private void EnglishProviderCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
@@ -462,49 +427,11 @@ public partial class SettingsWindow : Window
         RefreshDiskUsageAndStatus();
     }
 
-    private async void DownloadArabicVoiceBtn_Click(object sender, RoutedEventArgs e)
-    {
-        var pid = GetSelectedTag(ArabicProviderCombo, "edge");
-        if (pid == VoiceModelCatalog.TtsProviderPiper)
-            await InstallPiperVoiceAsync(GetSelectedTag(ArabicVoiceCombo, ""));
-    }
-
     private async void DownloadEnglishVoiceBtn_Click(object sender, RoutedEventArgs e)
     {
         var pid = GetSelectedTag(EnglishProviderCombo, "edge");
         if (pid == VoiceModelCatalog.TtsProviderPiper)
             await InstallPiperVoiceAsync(GetSelectedTag(EnglishVoiceCombo, ""));
-        else if (pid == VoiceModelCatalog.TtsProviderKokoro)
-            await InstallKokoroPackAsync();
-    }
-
-    private async Task InstallKokoroPackAsync()
-    {
-        if (_isDownloading) return;
-        await RunTrackedDownloadAsync(async (progress, ct) =>
-        {
-            var kokoro = new KokoroTtsProvider();
-            KokoroTtsProvider.CleanIncompatibleV2Runtimes();
-            var runtimeDir = Path.Combine(VoiceModelCatalog.GetTtsDirectory(), "kokoro", "runtime");
-            if (!File.Exists(kokoro.RuntimeExePath))
-            {
-                var rtArchive = Path.Combine(runtimeDir, VoiceModelCatalog.KokoroWindowsRuntimeArtifact.FileName);
-                await _downloader.DownloadAndVerifyAsync(VoiceModelCatalog.KokoroWindowsRuntimeArtifact, rtArchive, progress, maxRetries: 2, ct: ct);
-                progress.Report(new ModelDownloadProgress(0, 0, 0, 99, "Extracting Kokoro runtime…", VoiceModelCatalog.KokoroWindowsRuntimeArtifact.FileName));
-                await ModelDownloadService.ExtractTarBz2Async(rtArchive, runtimeDir, ct);
-                try { File.Delete(rtArchive); } catch { }
-            }
-
-            var modelDir = Path.Combine(VoiceModelCatalog.GetTtsDirectory(), "kokoro", "model");
-            if (!File.Exists(Path.Combine(kokoro.ModelDir, "model.int8.onnx")))
-            {
-                var modelArchive = Path.Combine(modelDir, VoiceModelCatalog.KokoroEnglishModelArtifact.FileName);
-                await _downloader.DownloadAndVerifyAsync(VoiceModelCatalog.KokoroEnglishModelArtifact, modelArchive, progress, maxRetries: 2, ct: ct);
-                progress.Report(new ModelDownloadProgress(0, 0, 0, 99, "Extracting Kokoro-82M English voices…", VoiceModelCatalog.KokoroEnglishModelArtifact.FileName));
-                await ModelDownloadService.ExtractTarBz2Async(modelArchive, modelDir, ct);
-                try { File.Delete(modelArchive); } catch { }
-            }
-        }, UpdateOfflineVoiceInstallButtons);
     }
 
     private async Task InstallPiperVoiceAsync(string voiceId)
@@ -582,9 +509,6 @@ public partial class SettingsWindow : Window
         try { _downloadCts?.Cancel(); } catch { }
     }
 
-    private async void PreviewArabicBtn_Click(object sender, RoutedEventArgs e) =>
-        await TogglePreviewAsync(PreviewArabicBtn, GetSelectedTag(ArabicProviderCombo, "edge"), GetSelectedTag(ArabicVoiceCombo, VoiceModelCatalog.DefaultArabicVoiceId));
-
     private async void PreviewEnglishBtn_Click(object sender, RoutedEventArgs e) =>
         await TogglePreviewAsync(PreviewEnglishBtn, GetSelectedTag(EnglishProviderCombo, "edge"), GetSelectedTag(EnglishVoiceCombo, VoiceModelCatalog.DefaultEnglishVoiceId));
 
@@ -599,9 +523,12 @@ public partial class SettingsWindow : Window
         _previewCts = cts;
         _activePreviewBtn = triggerBtn;
         triggerBtn.Content = "■ Stop";
-        bool preferLiveInstalledOffline =
-            (string.Equals(providerId, VoiceModelCatalog.TtsProviderPiper, StringComparison.OrdinalIgnoreCase) && new PiperTtsProvider().IsAvailableForVoice(voiceId)) ||
-            (string.Equals(providerId, VoiceModelCatalog.TtsProviderKokoro, StringComparison.OrdinalIgnoreCase) && new KokoroTtsProvider().IsAvailableForVoice(voiceId));
+        bool preferLiveInstalledOffline = false;
+        if (string.Equals(providerId, VoiceModelCatalog.TtsProviderPiper, StringComparison.OrdinalIgnoreCase))
+        {
+            using var pCheck = new PiperTtsProvider();
+            preferLiveInstalledOffline = pCheck.IsAvailableForVoice(voiceId);
+        }
 
         ShowPreviewFeedback(preferLiveInstalledOffline
             ? $"Synthesizing live with installed {providerId} ({voiceId})…"
@@ -689,14 +616,12 @@ public partial class SettingsWindow : Window
         var updated = _initialPrefs with
         {
             SelectedSttModelId = _selectedSttModelId,
-            SttLanguageMode = GetSelectedTag(SttLangModeCombo, VoiceModelCatalog.SttModeMixed),
+            SttLanguageMode = GetSelectedTag(SttLangModeCombo, VoiceModelCatalog.SttModeEnglish),
             WakeWords = string.IsNullOrWhiteSpace(WakeWordsBox.Text) ? _initialPrefs.WakeWords : WakeWordsBox.Text.Trim(),
             AllowVoiceBargeInWhileSpeaking = HeadphonesBargeInCheck.IsChecked == true,
             TtsActivationMode = GetSelectedTag(TtsActivationCombo, VoiceModelCatalog.TtsActivationVoiceOnly),
-            TtsReplyLanguage = GetSelectedTag(TtsReplyLangCombo, VoiceModelCatalog.TtsReplyMatch),
+            TtsReplyLanguage = VoiceModelCatalog.TtsReplyEnglish,
             TtsStyle = GetSelectedTag(TtsStyleCombo, VoiceModelCatalog.TtsStyleConcise),
-            ArabicTtsProviderId = GetSelectedTag(ArabicProviderCombo, VoiceModelCatalog.DefaultArabicTtsProviderId),
-            ArabicVoiceId = GetSelectedTag(ArabicVoiceCombo, VoiceModelCatalog.DefaultArabicVoiceId),
             EnglishTtsProviderId = GetSelectedTag(EnglishProviderCombo, VoiceModelCatalog.DefaultEnglishTtsProviderId),
             EnglishVoiceId = GetSelectedTag(EnglishVoiceCombo, VoiceModelCatalog.DefaultEnglishVoiceId),
             TtsSpeechRate = VoiceModelCatalog.ClampSpeechRate(SpeechRateSlider.Value),

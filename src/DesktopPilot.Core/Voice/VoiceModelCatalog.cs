@@ -59,7 +59,6 @@ public static class VoiceModelCatalog
 
     public const string TtsProviderEdge = "edge";
     public const string TtsProviderPiper = "piper";
-    public const string TtsProviderKokoro = "kokoro";
     public const string TtsProviderWindows = "windows";
 
     public const string TtsActivationVoiceOnly = "voice_only";
@@ -74,8 +73,6 @@ public static class VoiceModelCatalog
     public const string TtsStyleNarrate = "narrate";
     public const string TtsStyleFull = "full";
 
-    public const string DefaultArabicTtsProviderId = TtsProviderEdge;
-    public const string DefaultArabicVoiceId = "ar-EG-SalmaNeural";
     public const string DefaultEnglishTtsProviderId = TtsProviderEdge;
     public const string DefaultEnglishVoiceId = "en-US-AndrewMultilingualNeural";
 
@@ -86,22 +83,6 @@ public static class VoiceModelCatalog
         ExpectedSha256: "f3c58906402b24f3a96d92145f58acba6d86c9b5db896d207f78dc80811efcea",
         SizeBytes: 22_477_236,
         RelativeSubDir: "tts\\piper\\runtime");
-
-    public static ModelArtifactSpec KokoroWindowsRuntimeArtifact { get; } = new(
-        Id: "kokoro-sherpa-onnx-win-x64-runtime",
-        FileName: "sherpa-onnx-v1.13.8-win-x64-shared-MT-MinSizeRel.tar.bz2",
-        DownloadUrl: "https://github.com/k2-fsa/sherpa-onnx/releases/download/v1.13.8/sherpa-onnx-v1.13.8-win-x64-shared-MT-MinSizeRel.tar.bz2",
-        ExpectedSha256: "5d39e1510923e88471276adebb5b40e3bd15fe09a20b79bed34f01af4a8e4b20",
-        SizeBytes: 21_480_254,
-        RelativeSubDir: "tts\\kokoro\\runtime");
-
-    public static ModelArtifactSpec KokoroEnglishModelArtifact { get; } = new(
-        Id: "kokoro-int8-en-v0_19",
-        FileName: "kokoro-int8-en-v0_19.tar.bz2",
-        DownloadUrl: "https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/kokoro-int8-en-v0_19.tar.bz2",
-        ExpectedSha256: "c9f0dd393615805b0bab050c340834d5e684e732aec91c0e860cd30e982c08bd",
-        SizeBytes: 103_248_205,
-        RelativeSubDir: "tts\\kokoro\\model");
 
     public static string DefaultModelsRoot => Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
@@ -177,78 +158,43 @@ public static class VoiceModelCatalog
     [
         new(
             Id: TtsProviderEdge,
-            DisplayName: "Edge Neural (Online · 0 MB)",
+            DisplayName: "Edge Neural (Online · ~0.8s · 0 MB)",
             IsOnline: true,
-            SupportsArabic: true,
+            SupportsArabic: false,
             SupportsEnglish: true,
             SizeHint: "0 MB",
             ArabicDisabledTag: "",
-            Description: "Natural Microsoft Edge Read Aloud voices in RAM. Auto-muted/switched offline during Sensitive Session."),
+            Description: "Natural Microsoft Edge neural English voices in RAM with startup pre-warm, silence trimming, and 0 ms phrase cache. Auto-switches offline during Sensitive Session."),
         new(
             Id: TtsProviderPiper,
-            DisplayName: "Piper TTS (Offline · ~60 MB/voice)",
-            IsOnline: false,
-            SupportsArabic: true,
-            SupportsEnglish: true,
-            SizeHint: "~60 MB/voice",
-            ArabicDisabledTag: "",
-            Description: "Fast local ONNX neural TTS running offline via RAM stdout PCM (Arabic Fusha/Jordanian + English)."),
-        new(
-            Id: TtsProviderKokoro,
-            DisplayName: "Kokoro-82M (Offline · English Only)",
+            DisplayName: "Piper TTS (Offline · ~0.5s · ~60 MB/voice)",
             IsOnline: false,
             SupportsArabic: false,
             SupportsEnglish: true,
-            SizeHint: "~119 MB pack",
-            ArabicDisabledTag: "English Only",
-            Description: "Studio-quality offline English TTS — one download unlocks all Kokoro English voices."),
+            SizeHint: "~60 MB/voice",
+            ArabicDisabledTag: "",
+            Description: "Fast resident local ONNX neural English TTS running strictly in RAM (100% offline, zero cloud calls)."),
         new(
             Id: TtsProviderWindows,
-            DisplayName: "Windows Built-in (Offline · 0 MB)",
+            DisplayName: "Windows Built-in (Offline · ~0.1s · 0 MB)",
             IsOnline: false,
-            SupportsArabic: true,
+            SupportsArabic: false,
             SupportsEnglish: true,
             SizeHint: "0 MB",
             ArabicDisabledTag: "",
-            Description: "Built-in Windows OneCore offline speech fallback with zero downloads.")
+            Description: "Instant built-in Windows OneCore offline speech (~100 ms warm) with zero downloads.")
     ];
 
     public static IReadOnlyList<TtsVoiceDescriptor> TtsVoices { get; } =
     [
-        // Edge Neural — Arabic
-        new(TtsProviderEdge, "ar-EG-SalmaNeural", "Salma (Egyptian Arabic · Female)", "ar", "Egyptian", 0, Array.Empty<ModelArtifactSpec>()),
-        new(TtsProviderEdge, "ar-EG-ShakirNeural", "Shakir (Egyptian Arabic · Male)", "ar", "Egyptian", 0, Array.Empty<ModelArtifactSpec>()),
-        new(TtsProviderEdge, "ar-SA-ZariyahNeural", "Zariyah (Saudi Arabic · Female)", "ar", "Gulf", 0, Array.Empty<ModelArtifactSpec>()),
-        new(TtsProviderEdge, "ar-SA-HamedNeural", "Hamed (Saudi Arabic · Male)", "ar", "Gulf", 0, Array.Empty<ModelArtifactSpec>()),
-
-        // Edge Neural — English
-        new(TtsProviderEdge, "en-US-AndrewMultilingualNeural", "Andrew Multilingual (US · Male)", "en", "US", 0, Array.Empty<ModelArtifactSpec>()),
+        // Edge Neural — English (pre-warmed + silence-trimmed)
+        new(TtsProviderEdge, "en-US-AndrewMultilingualNeural", "Andrew (US · Natural Male)", "en", "US", 0, Array.Empty<ModelArtifactSpec>()),
+        new(TtsProviderEdge, "en-US-ChristopherNeural", "Christopher (US · Deep Male · Ultron-style)", "en", "US", 0, Array.Empty<ModelArtifactSpec>()),
         new(TtsProviderEdge, "en-US-AriaNeural", "Aria (US · Female)", "en", "US", 0, Array.Empty<ModelArtifactSpec>()),
         new(TtsProviderEdge, "en-US-GuyNeural", "Guy (US · Male)", "en", "US", 0, Array.Empty<ModelArtifactSpec>()),
         new(TtsProviderEdge, "en-GB-SoniaNeural", "Sonia (UK · Female)", "en", "UK", 0, Array.Empty<ModelArtifactSpec>()),
 
-        // Piper Offline — Arabic (Fusha/Jordanian)
-        new(
-            TtsProviderPiper,
-            "ar_JO-kareem-medium",
-            "Kareem (Arabic Fusha/Jordanian · Offline)",
-            "ar",
-            "Fusha / Jordanian",
-            63_228_068,
-            [
-                new("ar_JO-kareem-medium.onnx", "ar_JO-kareem-medium.onnx",
-                    "https://huggingface.co/rhasspy/piper-voices/resolve/main/ar/ar_JO/kareem/medium/ar_JO-kareem-medium.onnx",
-                    "4b8adef5312e5fce20abb2b10a2426f423b83a662e1dbb32aa12127a4af38bca",
-                    63_221_984, "tts\\piper\\voices"),
-                new("ar_JO-kareem-medium.onnx.json", "ar_JO-kareem-medium.onnx.json",
-                    "https://huggingface.co/rhasspy/piper-voices/resolve/main/ar/ar_JO/kareem/medium/ar_JO-kareem-medium.onnx.json",
-                    "09f4f2134f392f7bd006708252bead7e0b836c51d368df0133dbd0f8efce3f22",
-                    6_084, "tts\\piper\\voices")
-            ],
-            UpstreamPreviewUrl: "https://huggingface.co/rhasspy/piper-voices/resolve/main/ar/ar_JO/kareem/medium/samples/speaker_0.mp3",
-            PreviewPackEntryName: "piper_ar_JO-kareem-medium.mp3"),
-
-        // Piper Offline — English
+        // Piper Offline — English (resident warm ONNX)
         new(
             TtsProviderPiper,
             "en_US-lessac-medium",
@@ -326,19 +272,23 @@ public static class VoiceModelCatalog
             UpstreamPreviewUrl: "https://huggingface.co/rhasspy/piper-voices/resolve/main/en/en_GB/alan/medium/samples/speaker_0.mp3",
             PreviewPackEntryName: "piper_en_GB-alan-medium.mp3"),
 
-        // Kokoro-82M Offline — English Only (single shared model pack unlocks all English speakers)
-        new(TtsProviderKokoro, "af_heart", "Heart (US · Female · Kokoro)", "en", "US", 103_248_205, Array.Empty<ModelArtifactSpec>(), PreviewPackEntryName: "kokoro_af_heart.mp3"),
-        new(TtsProviderKokoro, "af_bella", "Bella (US · Female · Kokoro)", "en", "US", 103_248_205, Array.Empty<ModelArtifactSpec>(), PreviewPackEntryName: "kokoro_af_bella.mp3"),
-        new(TtsProviderKokoro, "af_sarah", "Sarah (US · Female · Kokoro)", "en", "US", 103_248_205, Array.Empty<ModelArtifactSpec>(), PreviewPackEntryName: "kokoro_af_sarah.mp3"),
-        new(TtsProviderKokoro, "am_adam", "Adam (US · Male · Kokoro)", "en", "US", 103_248_205, Array.Empty<ModelArtifactSpec>(), PreviewPackEntryName: "kokoro_am_adam.mp3"),
-        new(TtsProviderKokoro, "am_michael", "Michael (US · Male · Kokoro)", "en", "US", 103_248_205, Array.Empty<ModelArtifactSpec>(), PreviewPackEntryName: "kokoro_am_michael.mp3"),
-        new(TtsProviderKokoro, "bf_emma", "Emma (UK · Female · Kokoro)", "en", "UK", 103_248_205, Array.Empty<ModelArtifactSpec>(), PreviewPackEntryName: "kokoro_bf_emma.mp3"),
-        new(TtsProviderKokoro, "bm_george", "George (UK · Male · Kokoro)", "en", "UK", 103_248_205, Array.Empty<ModelArtifactSpec>(), PreviewPackEntryName: "kokoro_bm_george.mp3"),
-
-        // Windows Built-in Offline Fallback
-        new(TtsProviderWindows, "windows-ar-default", "Windows Arabic Voice (Built-in)", "ar", "System", 0, Array.Empty<ModelArtifactSpec>()),
+        // Windows Built-in Offline Fallback (~100 ms warm)
         new(TtsProviderWindows, "windows-en-default", "Windows English Voice (Built-in)", "en", "System", 0, Array.Empty<ModelArtifactSpec>())
     ];
+
+    public static (string ProviderId, string VoiceId) NormalizeEnglishTtsSelection(string? providerId, string? voiceId)
+    {
+        var provider = FindTtsProvider(providerId);
+        if (provider is null)
+            return (DefaultEnglishTtsProviderId, DefaultEnglishVoiceId);
+
+        var voice = FindTtsVoice(provider.Id, voiceId)
+            ?? GetVoicesForLanguage(provider.Id, "en").FirstOrDefault();
+        if (voice is null)
+            return (DefaultEnglishTtsProviderId, DefaultEnglishVoiceId);
+
+        return (provider.Id, voice.VoiceId);
+    }
 
     public static SttModelTier? FindSttTier(string? id)
     {
@@ -385,12 +335,13 @@ public static class VoiceModelCatalog
     }
 
     public static string NormalizeSttLanguageMode(string? raw) =>
-        (raw ?? SttModeMixed).Trim().ToLowerInvariant() switch
+        (raw ?? SttModeEnglish).Trim().ToLowerInvariant() switch
         {
             SttModeAuto => SttModeAuto,
+            SttModeMixed => SttModeMixed,
             SttModeArabic or "arabic" => SttModeArabic,
             SttModeEnglish or "english" => SttModeEnglish,
-            _ => SttModeMixed
+            _ => SttModeEnglish
         };
 
     public static string NormalizeTtsActivationMode(string? raw) =>
@@ -401,13 +352,7 @@ public static class VoiceModelCatalog
             _ => TtsActivationVoiceOnly
         };
 
-    public static string NormalizeTtsReplyLanguage(string? raw) =>
-        (raw ?? TtsReplyMatch).Trim().ToLowerInvariant() switch
-        {
-            TtsReplyArabic or "arabic" => TtsReplyArabic,
-            TtsReplyEnglish or "english" => TtsReplyEnglish,
-            _ => TtsReplyMatch
-        };
+    public static string NormalizeTtsReplyLanguage(string? raw) => TtsReplyEnglish;
 
     public static string NormalizeTtsStyle(string? raw) =>
         (raw ?? TtsStyleConcise).Trim().ToLowerInvariant() switch

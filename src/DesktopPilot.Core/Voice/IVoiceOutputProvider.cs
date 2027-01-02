@@ -12,6 +12,7 @@ public interface IVoiceOutputProvider
     string ProviderId { get; }
     bool IsOnline { get; }
     bool IsAvailableForVoice(string voiceId);
+    Task WarmUpAsync(string? voiceId = null, CancellationToken ct = default) => Task.CompletedTask;
     Task<TtsAudioPayload?> SynthesizeAsync(
         string text,
         string voiceId,

@@ -89,6 +89,7 @@ public sealed class McpBridgeServer : IAsyncDisposable
     public event Action<ScreenClearCommand>? ScreenClearRequested;
     public event Action<PilotCursorCommand>? PilotCursorRequested;
     public event Action<string, bool>? SpeakRequested;
+    public Func<string, bool, CancellationToken, Task<bool>>? SpeakStartSyncAsync { get; set; }
     public event Action<bool>? SessionAutoAllowChanged;
     public event Action<int>? McpToolsListed;
     public event Action<string, long>? ToolExecutionMeasured;
@@ -700,7 +701,7 @@ public sealed class McpBridgeServer : IAsyncDisposable
 
             if (tname.Equals("speak", StringComparison.OrdinalIgnoreCase))
             {
-                return HandleSpeak(idNode, targs, sensitiveScope);
+                return await HandleSpeakAsync(idNode, targs, sensitiveScope, ct);
             }
 
             if (tname.Equals("launch", StringComparison.OrdinalIgnoreCase) &&
@@ -3332,7 +3333,7 @@ public sealed class McpBridgeServer : IAsyncDisposable
         return TextContentResp(idNode, $"Pilot cursor {action} -> ({x.Value}, {y.Value}){(label is not null ? $" [{label}]" : "")}.");
     }
 
-    private JsonObject HandleSpeak(JsonNode idNode, JsonObject? targs, SensitiveScope? sensitiveScope)
+    private async Task<JsonObject> HandleSpeakAsync(JsonNode idNode, JsonObject? targs, SensitiveScope? sensitiveScope, CancellationToken ct)
     {
         var text = (targs?["text"]?.GetValue<string?>() ?? "").Trim();
         bool interrupt = targs?["interrupt"] is JsonValue iv && iv.TryGetValue<bool>(out var flag) && flag;
@@ -3349,7 +3350,13 @@ public sealed class McpBridgeServer : IAsyncDisposable
         }
 
         SpeakRequested?.Invoke(text, interrupt);
-        return TextContentResp(idNode, "Speaking live in background (non-blocking). Continue your next action immediately.");
+        if (SpeakStartSyncAsync is not null)
+        {
+            try { await SpeakStartSyncAsync(text, interrupt, ct); }
+            catch (OperationCanceledException) { throw; }
+            catch { }
+        }
+        return TextContentResp(idNode, "Speaking live now (Start-Sync active; continues in background). Proceed with your next action immediately.");
     }
 
     private static int? TryGetInt(JsonNode? node)
@@ -3431,7 +3438,7 @@ public sealed class McpBridgeServer : IAsyncDisposable
     private static JsonObject BuildSpeakToolSchema() => new()
     {
         ["name"] = "speak",
-        ["description"] = "Speak a short natural sentence aloud to the user LIVE while a task is running (non-blocking, returns immediately so actions continue without waiting). Call this right at task start to acknowledge, and live alongside moves/milestones when the user asks you to explain as you go.",
+        ["description"] = "Speak a short, punchy English sentence (<= 15 words) aloud LIVE while a task runs. Syncs briefly until audio starts playing (<= 0.7s) then continues in background so your next action happens right as you speak, and automatically supersedes any older unsaid narration.",
         ["inputSchema"] = new JsonObject
         {
             ["type"] = "object",

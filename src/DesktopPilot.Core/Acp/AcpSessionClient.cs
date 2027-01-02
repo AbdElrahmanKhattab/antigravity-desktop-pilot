@@ -70,7 +70,7 @@ public sealed class AcpSessionClient : IAsyncDisposable
         "8. TIME-AWARE / CLOCK PRESSURE: When a task or game has a visible timer/countdown (e.g. Rapid/Blitz chess, timed quiz/form), watch the remaining clock on every observation. Under clock pressure (or <3 min remaining), keep thinking ultra-brief, use short `settle_ms` (600–800 ms, never 2000+ ms), skip extra `screen_write` / narration unless explicitly requested, and prioritize fast, verified single-call actions.\n" +
         "9. CANVAS & DRAWING APPS (Paint, Figma, editors): Always visually verify after Undo or Clear — one `ctrl+z` only undoes ONE stroke (repeat `ctrl+z` or use `ctrl+a` + `Delete` until clean). Selecting/clearing (`ctrl+a` or Select tool) leaves the Select tool active — ALWAYS re-select the Brush/Pencil/Shape tool before dragging to draw. Check for leftover strokes before starting a new drawing. If asked to draw an unfamiliar character or object (e.g. Krabby Patty, logo), briefly check a visual reference online first if unsure how it looks.\n" +
         "10. LIVE USER STEERING & PRIORITY DETOURS: If any tool response includes `[LIVE_USER_STEERING]`, immediately apply the user's live adjustment (e.g. stop writing move explanations, start showing explanations in a box, speed up) WITHOUT restarting the current task from scratch. If it includes `[PRIORITY_DETOUR_AND_RESUME]`, pause your current task, complete the urgent side-task first (e.g. check email/calendar), and immediately return to resume the paused task where you left off.\n" +
-        "11. LIVE VOICE COMPANION (`speak` TOOL): Whenever `[Voice Output Active]` is set OR the user asks you to talk/explain while working (e.g. 'قولي وأنت بتلعب', 'explain while playing'), call `speak(text)` LIVE during execution (non-blocking, returns immediately): (a) call `speak` right at the START with a short 1-sentence acknowledgment (e.g. 'حاضر، هفتح الشطرنج وأشرحلك كل نقلة وأنا بلعب.') alongside your first tool call, and (b) call `speak` live with each move/milestone explaining why you did it — NEVER stay silent and dump all explanations only after the task ends! Keep your final chat reply brief so you don't repeat what you already spoke live.";
+        "11. LIVE VOICE COMPANION (`speak` TOOL — ENGLISH ONLY): Whenever `[Voice Output Active]` is set OR the user asks you to talk/explain while working, call `speak(text)` LIVE in crisp, short English (under 15 words per call): (a) call `speak` right at the START with a brief acknowledgment (e.g. 'On it — opening Chess.com and explaining each move live.') alongside your first tool call, and (b) call `speak` right before each move/milestone explaining why you chose it — NEVER stay silent and dump all explanations only after the task ends! Keep your final chat reply brief so you don't repeat what you already spoke live.";
     private readonly string _agyPath;
     private readonly string _workspaceDir;
     private readonly AppMemoryStore _memory;
@@ -280,15 +280,10 @@ public sealed class AcpSessionClient : IAsyncDisposable
     public static string? BuildVoiceReplyHint(string replyLanguage, string ttsStyle, bool voiceOutputActive)
     {
         if (!voiceOutputActive) return null;
-        var langRule = VoiceModelCatalog.NormalizeTtsReplyLanguage(replyLanguage) switch
-        {
-            VoiceModelCatalog.TtsReplyArabic => "Reply in natural Egyptian Arabic.",
-            VoiceModelCatalog.TtsReplyEnglish => "Reply in clear, natural English.",
-            _ => "Reply in the same language the user spoke (Egyptian Arabic or English)."
-        };
+        const string langRule = "Reply and speak in clear, natural English.";
         var styleRule = VoiceModelCatalog.NormalizeTtsStyle(ttsStyle) switch
         {
-            VoiceModelCatalog.TtsStyleNarrate => "Use the `speak(text)` tool live at the start and briefly narrate key actions/moves in 1 short sentence as you go.",
+            VoiceModelCatalog.TtsStyleNarrate => "Use the `speak(text)` tool live at the start and briefly narrate key actions/moves in 1 short sentence (<= 15 words) as you go.",
             VoiceModelCatalog.TtsStyleFull => "Use `speak(text)` live as you start and work, plus give a complete spoken explanation.",
             _ => "Call `speak(text)` RIGHT AT THE START (1 short natural acknowledgment) and live during steps whenever the user asks you to explain/talk while acting; keep the final reply crisp (1–2 natural sentences) unless the user asks for details."
         };

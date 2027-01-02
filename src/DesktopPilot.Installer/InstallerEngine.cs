@@ -19,14 +19,12 @@ public sealed record InstallOptions(
     bool EnableAutoUpdateCheck = true,
     bool StartWithWindows = false,
     string SelectedSttModelId = VoiceModelCatalog.DefaultSttModelId,
-    string SttLanguageMode = VoiceModelCatalog.SttModeMixed,
+    string SttLanguageMode = VoiceModelCatalog.SttModeEnglish,
     string TtsActivationMode = VoiceModelCatalog.TtsActivationVoiceOnly,
-    string ArabicTtsProviderId = VoiceModelCatalog.DefaultArabicTtsProviderId,
-    string ArabicVoiceId = VoiceModelCatalog.DefaultArabicVoiceId,
     string EnglishTtsProviderId = VoiceModelCatalog.DefaultEnglishTtsProviderId,
     string EnglishVoiceId = VoiceModelCatalog.DefaultEnglishVoiceId,
     double TtsSpeechRate = 1.0,
-    string TtsReplyLanguage = VoiceModelCatalog.TtsReplyMatch,
+    string TtsReplyLanguage = VoiceModelCatalog.TtsReplyEnglish,
     string TtsStyle = VoiceModelCatalog.TtsStyleConcise);
 
 public sealed record InstallProgress(double Percent, string Status, string Detail);
@@ -96,19 +94,9 @@ public static class InstallerEngine
             ? (VoiceModelCatalog.FindSttTier(options.SelectedSttModelId)?.Id ?? VoiceModelCatalog.DefaultSttModelId)
             : VoiceModelCatalog.NoneSttModelId;
 
-        var arProvider = VoiceModelCatalog.IsProviderSelectableForLanguage(options.ArabicTtsProviderId, "ar")
-            ? options.ArabicTtsProviderId
-            : VoiceModelCatalog.DefaultArabicTtsProviderId;
-        var arVoice = VoiceModelCatalog.FindTtsVoice(arProvider, options.ArabicVoiceId)?.VoiceId
-            ?? VoiceModelCatalog.GetVoicesForLanguage(arProvider, "ar").FirstOrDefault()?.VoiceId
-            ?? VoiceModelCatalog.DefaultArabicVoiceId;
-
-        var enProvider = VoiceModelCatalog.IsProviderSelectableForLanguage(options.EnglishTtsProviderId, "en")
-            ? options.EnglishTtsProviderId
-            : VoiceModelCatalog.DefaultEnglishTtsProviderId;
-        var enVoice = VoiceModelCatalog.FindTtsVoice(enProvider, options.EnglishVoiceId)?.VoiceId
-            ?? VoiceModelCatalog.GetVoicesForLanguage(enProvider, "en").FirstOrDefault()?.VoiceId
-            ?? VoiceModelCatalog.DefaultEnglishVoiceId;
+        var (enProvider, enVoice) = VoiceModelCatalog.NormalizeEnglishTtsSelection(
+            options.EnglishTtsProviderId,
+            options.EnglishVoiceId);
 
         MergeSettingsJson(root =>
         {
@@ -116,13 +104,13 @@ public static class InstallerEngine
             root["SelectedSttModelId"] = effectiveSttId;
             root["SttLanguageMode"] = VoiceModelCatalog.NormalizeSttLanguageMode(options.SttLanguageMode);
             root["TtsActivationMode"] = VoiceModelCatalog.NormalizeTtsActivationMode(options.TtsActivationMode);
-            root["ArabicTtsProviderId"] = arProvider;
-            root["ArabicVoiceId"] = arVoice;
             root["EnglishTtsProviderId"] = enProvider;
             root["EnglishVoiceId"] = enVoice;
             root["TtsSpeechRate"] = VoiceModelCatalog.ClampSpeechRate(options.TtsSpeechRate);
-            root["TtsReplyLanguage"] = VoiceModelCatalog.NormalizeTtsReplyLanguage(options.TtsReplyLanguage);
+            root["TtsReplyLanguage"] = VoiceModelCatalog.TtsReplyEnglish;
             root["TtsStyle"] = VoiceModelCatalog.NormalizeTtsStyle(options.TtsStyle);
+            root.Remove("ArabicTtsProviderId");
+            root.Remove("ArabicVoiceId");
         }, settingsPath);
     }
 
@@ -313,90 +301,31 @@ public static class InstallerEngine
         IProgress<InstallProgress> progress,
         CancellationToken ct)
     {
-        var piperVoices = new List<TtsVoiceDescriptor>();
-        if (string.Equals(options.ArabicTtsProviderId, VoiceModelCatalog.TtsProviderPiper, StringComparison.OrdinalIgnoreCase) &&
-            VoiceModelCatalog.FindTtsVoice(VoiceModelCatalog.TtsProviderPiper, options.ArabicVoiceId) is { } arV)
+        if (!string.Equals(options.EnglishTtsProviderId, VoiceModelCatalog.TtsProviderPiper, StringComparison.OrdinalIgnoreCase) ||
+            VoiceModelCatalog.FindTtsVoice(VoiceModelCatalog.TtsProviderPiper, options.EnglishVoiceId) is not { } enVoice)
         {
-            piperVoices.Add(arV);
-        }
-        if (string.Equals(options.EnglishTtsProviderId, VoiceModelCatalog.TtsProviderPiper, StringComparison.OrdinalIgnoreCase) &&
-            VoiceModelCatalog.FindTtsVoice(VoiceModelCatalog.TtsProviderPiper, options.EnglishVoiceId) is { } enV &&
-            !piperVoices.Any(v => v.VoiceId == enV.VoiceId))
-        {
-            piperVoices.Add(enV);
-        }
-
-        bool wantsKokoro = string.Equals(options.EnglishTtsProviderId, VoiceModelCatalog.TtsProviderKokoro, StringComparison.OrdinalIgnoreCase);
-
-        if (piperVoices.Count == 0 && !wantsKokoro)
-        {
-            progress.Report(new InstallProgress(92, "Voice output configured.", "Selected TTS voices ready."));
+            progress.Report(new InstallProgress(92, "Voice output configured.", "Selected English voice ready."));
             return;
         }
 
-        if (piperVoices.Count > 0)
+        var runtimeDir = Path.Combine(VoiceModelCatalog.GetTtsDirectory(), "piper", "runtime");
+        var piperExe = Path.Combine(runtimeDir, "piper", "piper.exe");
+        if (!File.Exists(piperExe))
         {
-            var runtimeDir = Path.Combine(VoiceModelCatalog.GetTtsDirectory(), "piper", "runtime");
-            var piperExe = Path.Combine(runtimeDir, "piper", "piper.exe");
-            if (!File.Exists(piperExe))
-            {
-                var zipDest = Path.Combine(runtimeDir, VoiceModelCatalog.PiperWindowsRuntimeArtifact.FileName);
-                var rtProgress = new Progress<ModelDownloadProgress>(p =>
-                    progress.Report(new InstallProgress(82.0 + (2.5 * p.Percent / 100.0), p.Status, p.Detail)));
-                await downloader.DownloadAndVerifyAsync(VoiceModelCatalog.PiperWindowsRuntimeArtifact, zipDest, rtProgress, maxRetries: 2, ct: ct);
-                ZipFile.ExtractToDirectory(zipDest, runtimeDir, overwriteFiles: true);
-                try { File.Delete(zipDest); } catch { }
-            }
-
-            double perVoiceSpan = (wantsKokoro ? 3.5 : 6.0) / piperVoices.Count;
-            for (int i = 0; i < piperVoices.Count; i++)
-            {
-                var voice = piperVoices[i];
-                double basePct = 84.5 + (i * perVoiceSpan);
-                foreach (var art in voice.Artifacts)
-                {
-                    var dest = Path.Combine(VoiceModelCatalog.DefaultModelsRoot, art.RelativeSubDir, art.FileName);
-                    var vp = new Progress<ModelDownloadProgress>(p =>
-                        progress.Report(new InstallProgress(basePct + (perVoiceSpan * p.Percent / 100.0), p.Status, p.Detail)));
-                    await downloader.DownloadAndVerifyAsync(art, dest, vp, maxRetries: 2, ct: ct);
-                }
-            }
+            var zipDest = Path.Combine(runtimeDir, VoiceModelCatalog.PiperWindowsRuntimeArtifact.FileName);
+            var rtProgress = new Progress<ModelDownloadProgress>(p =>
+                progress.Report(new InstallProgress(82.0 + (3.5 * p.Percent / 100.0), p.Status, p.Detail)));
+            await downloader.DownloadAndVerifyAsync(VoiceModelCatalog.PiperWindowsRuntimeArtifact, zipDest, rtProgress, maxRetries: 2, ct: ct);
+            ZipFile.ExtractToDirectory(zipDest, runtimeDir, overwriteFiles: true);
+            try { File.Delete(zipDest); } catch { }
         }
 
-        if (wantsKokoro)
+        foreach (var art in enVoice.Artifacts)
         {
-            var runtimeDir = Path.Combine(VoiceModelCatalog.GetTtsDirectory(), "kokoro", "runtime");
-            if (Directory.Exists(runtimeDir))
-            {
-                foreach (var oldV2 in Directory.EnumerateDirectories(runtimeDir, "sherpa-onnx-v2.*"))
-                {
-                    try { Directory.Delete(oldV2, recursive: true); } catch { }
-                }
-            }
-            bool hasRt = Directory.Exists(runtimeDir) &&
-                Directory.EnumerateFiles(runtimeDir, "sherpa-onnx-offline-tts.exe", SearchOption.AllDirectories)
-                    .Any(p => !p.Contains("sherpa-onnx-v2.", StringComparison.OrdinalIgnoreCase));
-            if (!hasRt)
-            {
-                var rtArchive = Path.Combine(runtimeDir, VoiceModelCatalog.KokoroWindowsRuntimeArtifact.FileName);
-                var rtProg = new Progress<ModelDownloadProgress>(p =>
-                    progress.Report(new InstallProgress(88.0 + (1.5 * p.Percent / 100.0), p.Status, p.Detail)));
-                await downloader.DownloadAndVerifyAsync(VoiceModelCatalog.KokoroWindowsRuntimeArtifact, rtArchive, rtProg, maxRetries: 2, ct: ct);
-                await ModelDownloadService.ExtractTarBz2Async(rtArchive, runtimeDir, ct);
-                try { File.Delete(rtArchive); } catch { }
-            }
-
-            var modelDir = Path.Combine(VoiceModelCatalog.GetTtsDirectory(), "kokoro", "model");
-            var modelOnnx = Path.Combine(modelDir, "kokoro-int8-en-v0_19", "model.int8.onnx");
-            if (!File.Exists(modelOnnx))
-            {
-                var mArchive = Path.Combine(modelDir, VoiceModelCatalog.KokoroEnglishModelArtifact.FileName);
-                var mProg = new Progress<ModelDownloadProgress>(p =>
-                    progress.Report(new InstallProgress(89.5 + (2.5 * p.Percent / 100.0), p.Status, p.Detail)));
-                await downloader.DownloadAndVerifyAsync(VoiceModelCatalog.KokoroEnglishModelArtifact, mArchive, mProg, maxRetries: 2, ct: ct);
-                await ModelDownloadService.ExtractTarBz2Async(mArchive, modelDir, ct);
-                try { File.Delete(mArchive); } catch { }
-            }
+            var dest = Path.Combine(VoiceModelCatalog.DefaultModelsRoot, art.RelativeSubDir, art.FileName);
+            var vp = new Progress<ModelDownloadProgress>(p =>
+                progress.Report(new InstallProgress(85.5 + (6.5 * p.Percent / 100.0), p.Status, p.Detail)));
+            await downloader.DownloadAndVerifyAsync(art, dest, vp, maxRetries: 2, ct: ct);
         }
     }
 

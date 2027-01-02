@@ -65,6 +65,8 @@ public sealed class Win32RamAudioPlayer : IAudioPlayer
             }
 
             if (pcm.Length == 0 || ct.IsCancellationRequested) return;
+            pcm = AudioPcmHelper.TrimSilencePcm16(pcm, sampleRate, channels, bits);
+            if (pcm.Length == 0 || ct.IsCancellationRequested) return;
             PlayPcmBlocking(pcm, sampleRate, channels, bits, ct);
         }, ct);
     }

@@ -19,18 +19,16 @@ public sealed record UserPreferences
     // Default OFF due to Antigravity CLI custom-agent quota multiplier bug (#1890); opt-in via settings or PILOT_CUSTOM_AGENT=1.
     public bool UseMinimalCustomAgent { get; init; }
 
-    // Voice Input (STT)
+    // Voice Input (STT — flexible; default 'en', also supports 'auto', 'mixed', 'ar')
     public string SelectedSttModelId { get; init; } = VoiceModelCatalog.DefaultSttModelId;
-    public string SttLanguageMode { get; init; } = VoiceModelCatalog.SttModeMixed;
+    public string SttLanguageMode { get; init; } = VoiceModelCatalog.SttModeEnglish;
 
-    // Voice Output (TTS Companion — Mix & Match)
+    // Voice Output (Fast English-Only TTS Companion)
     public string TtsActivationMode { get; init; } = VoiceModelCatalog.TtsActivationVoiceOnly;
-    public string ArabicTtsProviderId { get; init; } = VoiceModelCatalog.DefaultArabicTtsProviderId;
-    public string ArabicVoiceId { get; init; } = VoiceModelCatalog.DefaultArabicVoiceId;
     public string EnglishTtsProviderId { get; init; } = VoiceModelCatalog.DefaultEnglishTtsProviderId;
     public string EnglishVoiceId { get; init; } = VoiceModelCatalog.DefaultEnglishVoiceId;
     public double TtsSpeechRate { get; init; } = 1.0;
-    public string TtsReplyLanguage { get; init; } = VoiceModelCatalog.TtsReplyMatch;
+    public string TtsReplyLanguage { get; init; } = VoiceModelCatalog.TtsReplyEnglish;
     public string TtsStyle { get; init; } = VoiceModelCatalog.TtsStyleConcise;
 
     // Hands-Free Echo Guard & Ambient Wake Gate
@@ -60,10 +58,15 @@ public sealed class UserPreferencesStore
             if (!File.Exists(_filePath)) return new UserPreferences();
             var json = File.ReadAllText(_filePath);
             var loaded = JsonSerializer.Deserialize<UserPreferences>(json, JsonOpts) ?? new UserPreferences();
+            var (normProvider, normVoice) = VoiceModelCatalog.NormalizeEnglishTtsSelection(
+                loaded.EnglishTtsProviderId,
+                loaded.EnglishVoiceId);
             return loaded with
             {
                 SttLanguageMode = VoiceModelCatalog.NormalizeSttLanguageMode(loaded.SttLanguageMode),
                 TtsActivationMode = VoiceModelCatalog.NormalizeTtsActivationMode(loaded.TtsActivationMode),
+                EnglishTtsProviderId = normProvider,
+                EnglishVoiceId = normVoice,
                 TtsReplyLanguage = VoiceModelCatalog.NormalizeTtsReplyLanguage(loaded.TtsReplyLanguage),
                 TtsStyle = VoiceModelCatalog.NormalizeTtsStyle(loaded.TtsStyle),
                 TtsSpeechRate = VoiceModelCatalog.ClampSpeechRate(loaded.TtsSpeechRate)

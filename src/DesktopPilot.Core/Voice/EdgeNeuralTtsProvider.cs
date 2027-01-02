@@ -82,10 +82,41 @@ public sealed class EdgeNeuralTtsProvider : IVoiceOutputProvider
     private const uint Cs64Adjustment0 = 0xF2F90B1Au;
     private const uint Cs64Adjustment1 = 0x0B1A0000u;
 
+    private const int ShortPhraseCacheCapacity = 64;
+    private const int ShortPhraseMaxLength = 60;
+
     private static double _clockSkewSeconds;
+    private static int _clockPreSynced;
+    private static readonly object CacheLock = new();
+    private static readonly Dictionary<string, LinkedListNode<(string Key, TtsAudioPayload Payload)>> ShortPhraseMap = new(StringComparer.Ordinal);
+    private static readonly LinkedList<(string Key, TtsAudioPayload Payload)> ShortPhraseLru = new();
 
     public string ProviderId => VoiceModelCatalog.TtsProviderEdge;
     public bool IsOnline => true;
+
+    public static void ClearShortPhraseCache()
+    {
+        lock (CacheLock)
+        {
+            ShortPhraseMap.Clear();
+            ShortPhraseLru.Clear();
+        }
+    }
+
+    public async Task WarmUpAsync(string? voiceId = null, CancellationToken ct = default)
+    {
+        if (Interlocked.CompareExchange(ref _clockPreSynced, 1, 0) == 0)
+        {
+            try
+            {
+                await TrySyncClockSkewAsync(ct);
+            }
+            catch
+            {
+                Interlocked.Exchange(ref _clockPreSynced, 0);
+            }
+        }
+    }
 
     public bool IsAvailableForVoice(string voiceId) =>
         !string.IsNullOrWhiteSpace(voiceId) &&
@@ -154,11 +185,26 @@ public sealed class EdgeNeuralTtsProvider : IVoiceOutputProvider
         if (string.IsNullOrWhiteSpace(text) || string.IsNullOrWhiteSpace(voiceId))
             return null;
 
+        var trimmed = text.Trim();
+        var cacheKey = trimmed.Length <= ShortPhraseMaxLength
+            ? $"{voiceId}|{VoiceModelCatalog.ClampSpeechRate(speechRate):0.00}|{trimmed}"
+            : null;
+
+        if (cacheKey is not null && TryGetCachedPhrase(cacheKey, out var cached))
+            return cached;
+
+        // Pre-sync clock skew once if startup WarmUp hasn't finished yet (prevents 10s+ 403 retry on skewed clocks)
+        if (Volatile.Read(ref _clockPreSynced) == 0)
+            await WarmUpAsync(voiceId, ct);
+
         for (int attempt = 0; attempt < 3; attempt++)
         {
             try
             {
-                return await SynthesizeOnceAsync(text, voiceId, speechRate, ct);
+                var payload = await SynthesizeOnceAsync(trimmed, voiceId, speechRate, ct);
+                if (payload is not null && cacheKey is not null)
+                    CacheShortPhrase(cacheKey, payload);
+                return payload;
             }
             catch (WebSocketException ex) when (attempt < 2)
             {
@@ -170,6 +216,43 @@ public sealed class EdgeNeuralTtsProvider : IVoiceOutputProvider
         }
 
         return null;
+    }
+
+    private static bool TryGetCachedPhrase(string key, out TtsAudioPayload payload)
+    {
+        lock (CacheLock)
+        {
+            if (ShortPhraseMap.TryGetValue(key, out var node))
+            {
+                ShortPhraseLru.Remove(node);
+                ShortPhraseLru.AddFirst(node);
+                payload = node.Value.Payload;
+                return true;
+            }
+        }
+        payload = null!;
+        return false;
+    }
+
+    private static void CacheShortPhrase(string key, TtsAudioPayload payload)
+    {
+        lock (CacheLock)
+        {
+            if (ShortPhraseMap.TryGetValue(key, out var existing))
+            {
+                ShortPhraseLru.Remove(existing);
+                ShortPhraseMap.Remove(key);
+            }
+            var node = ShortPhraseLru.AddFirst((key, payload));
+            ShortPhraseMap[key] = node;
+            while (ShortPhraseLru.Count > ShortPhraseCacheCapacity)
+            {
+                var last = ShortPhraseLru.Last;
+                if (last is null) break;
+                ShortPhraseLru.RemoveLast();
+                ShortPhraseMap.Remove(last.Value.Key);
+            }
+        }
     }
 
     private static async Task<TtsAudioPayload?> SynthesizeOnceAsync(

@@ -347,7 +347,7 @@
                                 </Border>
                                 <StackPanel VerticalAlignment="Center">
                                     <TextBlock x:Name="StepTitle2" Text="Speaking Voice" Foreground="#94A3B8" FontSize="12.2" FontWeight="Medium"/>
-                                    <TextBlock Text="Mix &amp; Match TTS + previews" Foreground="#64748B" FontSize="10.5"/>
+                                    <TextBlock Text="Fast English TTS + previews" Foreground="#64748B" FontSize="10.5"/>
                                 </StackPanel>
                             </StackPanel>
                         </Border>
@@ -384,7 +384,7 @@
                         <StackPanel>
                             <TextBlock Text="✓ Zero API keys · Zero admin" Foreground="#94A3B8" FontSize="10.8" Margin="0,0,0,3"/>
                             <TextBlock Text="✓ No Registry / PATH edits" Foreground="#94A3B8" FontSize="10.8" Margin="0,0,0,3"/>
-                            <TextBlock Text="✓ All 22 previews offline" Foreground="#34D399" FontSize="10.8" Margin="0,0,0,7"/>
+                            <TextBlock Text="✓ All 10 previews offline" Foreground="#34D399" FontSize="10.8" Margin="0,0,0,7"/>
                             <TextBlock Text="By AbdElrahman Khattab" Foreground="#64748B" FontSize="10.8" FontWeight="SemiBold"/>
                         </StackPanel>
                     </Border>
@@ -459,7 +459,7 @@
                                         </Border>
                                         <Button Grid.Column="1" Content="Browse…" Click="BrowseBtn_Click" Style="{StaticResource GhostBtn}" Margin="8,0,0,0" Padding="15,7"/>
                                     </Grid>
-                                    <TextBlock Text="Includes Desktop Pilot + NexusWindows v3.20.14 (~13 MB, SHA-256 verified) + 22 offline voice preview clips."
+                                    <TextBlock Text="Includes Desktop Pilot + NexusWindows v3.20.14 (~13 MB, SHA-256 verified) + 10 instant offline voice preview clips."
                                                Foreground="#64748B" FontSize="11" Margin="0,7,0,0"/>
                                 </StackPanel>
                             </Border>
@@ -492,13 +492,11 @@
                             </Border>
                         </StackPanel>
 
-                        <!-- STEP 2: Speaking Voice (TTS Mix & Match + Instant Offline Previews) -->
+                        <!-- STEP 2: Speaking Voice (Fast English TTS + Instant Offline Previews) -->
                         <StackPanel x:Name="Step2Panel" Visibility="Collapsed">
                             <Border Style="{StaticResource SaasCard}">
                                 <Grid>
                                     <Grid.ColumnDefinitions>
-                                        <ColumnDefinition Width="*"/>
-                                        <ColumnDefinition Width="10"/>
                                         <ColumnDefinition Width="*"/>
                                         <ColumnDefinition Width="10"/>
                                         <ColumnDefinition Width="*"/>
@@ -512,14 +510,6 @@
                                         </ComboBox>
                                     </StackPanel>
                                     <StackPanel Grid.Column="2">
-                                        <TextBlock Text="Reply language" Foreground="#94A3B8" FontSize="11.3" Margin="0,0,0,5"/>
-                                        <ComboBox x:Name="TtsReplyLangCombo" Style="{StaticResource SaasCombo}">
-                                            <ComboBoxItem Content="Match User" Tag="match" IsSelected="True"/>
-                                            <ComboBoxItem Content="Egyptian Arabic" Tag="ar"/>
-                                            <ComboBoxItem Content="English" Tag="en"/>
-                                        </ComboBox>
-                                    </StackPanel>
-                                    <StackPanel Grid.Column="4">
                                         <TextBlock Text="Speaking style" Foreground="#94A3B8" FontSize="11.3" Margin="0,0,0,5"/>
                                         <ComboBox x:Name="TtsStyleCombo" Style="{StaticResource SaasCombo}">
                                             <ComboBoxItem Content="Concise" Tag="concise" IsSelected="True"/>
@@ -534,7 +524,7 @@
                                 <StackPanel>
                                     <Grid Margin="0,0,0,12">
                                         <StackPanel>
-                                            <TextBlock Text="Mix &amp; Match Voices (Instant Offline Previews)" Foreground="#F1F5F9" FontSize="13.2" FontWeight="SemiBold"/>
+                                            <TextBlock Text="English Speaking Voice (Instant Offline Previews)" Foreground="#F1F5F9" FontSize="13.2" FontWeight="SemiBold"/>
                                             <TextBlock Text="Click ▶ Preview on any voice — bundled right inside Setup.exe, plays in RAM with zero wait."
                                                        Foreground="#64748B" FontSize="11.2" Margin="0,2,0,0"/>
                                         </StackPanel>
@@ -543,35 +533,16 @@
                                         </Border>
                                     </Grid>
 
-                                    <!-- Arabic Voice -->
-                                    <Border Background="#0B1220" BorderBrush="#1B2840" BorderThickness="1" CornerRadius="10" Padding="13,11" Margin="0,0,0,9">
+                                    <!-- English Voice -->
+                                    <Border Background="#0B1220" BorderBrush="#1B2840" BorderThickness="1" CornerRadius="10" Padding="13,11" Margin="0,0,0,12">
                                         <StackPanel>
                                             <Grid Margin="0,0,0,7">
-                                                <TextBlock Text="Arabic Voice" Foreground="#E2E8F0" FontSize="12.2" FontWeight="SemiBold"/>
+                                                <TextBlock Text="Engine &amp; Voice" Foreground="#E2E8F0" FontSize="12.2" FontWeight="SemiBold"/>
                                                 <TextBlock Text="Sensitive Session auto-switches offline" Foreground="#64748B" FontSize="10.8" HorizontalAlignment="Right"/>
                                             </Grid>
                                             <Grid>
                                                 <Grid.ColumnDefinitions>
-                                                    <ColumnDefinition Width="1.05*"/>
-                                                    <ColumnDefinition Width="8"/>
-                                                    <ColumnDefinition Width="1.2*"/>
-                                                    <ColumnDefinition Width="8"/>
-                                                    <ColumnDefinition Width="Auto"/>
-                                                </Grid.ColumnDefinitions>
-                                                <ComboBox x:Name="ArabicProviderCombo" Style="{StaticResource SaasCombo}" SelectionChanged="ArabicProviderCombo_SelectionChanged"/>
-                                                <ComboBox x:Name="ArabicVoiceCombo" Grid.Column="2" Style="{StaticResource SaasCombo}"/>
-                                                <Button x:Name="PreviewArabicBtn" Grid.Column="4" Content="▶ Preview" Click="PreviewArabicBtn_Click" Style="{StaticResource PreviewBtn}"/>
-                                            </Grid>
-                                        </StackPanel>
-                                    </Border>
-
-                                    <!-- English Voice -->
-                                    <Border Background="#0B1220" BorderBrush="#1B2840" BorderThickness="1" CornerRadius="10" Padding="13,11" Margin="0,0,0,12">
-                                        <StackPanel>
-                                            <TextBlock Text="English Voice" Foreground="#E2E8F0" FontSize="12.2" FontWeight="SemiBold" Margin="0,0,0,7"/>
-                                            <Grid>
-                                                <Grid.ColumnDefinitions>
-                                                    <ColumnDefinition Width="1.05*"/>
+                                                    <ColumnDefinition Width="1.1*"/>
                                                     <ColumnDefinition Width="8"/>
                                                     <ColumnDefinition Width="1.2*"/>
                                                     <ColumnDefinition Width="8"/>
@@ -620,10 +591,10 @@
 
                                     <TextBlock Text="Speech language mode" Foreground="#94A3B8" FontSize="11.5" Margin="0,0,0,5"/>
                                     <ComboBox x:Name="SttLangModeCombo" Style="{StaticResource SaasCombo}">
-                                        <ComboBoxItem Content="Mixed (Egyptian Arabic + English Code-Switching · Default)" Tag="mixed" IsSelected="True"/>
+                                        <ComboBoxItem Content="English (en · Default)" Tag="en" IsSelected="True"/>
                                         <ComboBoxItem Content="Auto-Detect (Detects language per utterance)" Tag="auto"/>
+                                        <ComboBoxItem Content="Mixed (Arabic + English Code-Switching)" Tag="mixed"/>
                                         <ComboBoxItem Content="Arabic Only (ar)" Tag="ar"/>
-                                        <ComboBoxItem Content="English Only (en)" Tag="en"/>
                                     </ComboBox>
                                 </StackPanel>
                             </Border>
