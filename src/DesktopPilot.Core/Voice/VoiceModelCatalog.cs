@@ -1,3 +1,5 @@
+using System.IO;
+
 namespace DesktopPilot.Core.Voice;
 
 public sealed record ModelArtifactSpec(

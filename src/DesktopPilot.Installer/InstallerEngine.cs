@@ -6,6 +6,7 @@ using System.Reflection;
 using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using DesktopPilot.Core.Voice;
 
 namespace DesktopPilot.Installer;
 
@@ -16,7 +17,17 @@ public sealed record InstallOptions(
     bool CreateStartMenuShortcut,
     bool LaunchAfterInstall,
     bool EnableAutoUpdateCheck = true,
-    bool StartWithWindows = false);
+    bool StartWithWindows = false,
+    string SelectedSttModelId = VoiceModelCatalog.DefaultSttModelId,
+    string SttLanguageMode = VoiceModelCatalog.SttModeMixed,
+    string TtsActivationMode = VoiceModelCatalog.TtsActivationVoiceOnly,
+    string ArabicTtsProviderId = VoiceModelCatalog.DefaultArabicTtsProviderId,
+    string ArabicVoiceId = VoiceModelCatalog.DefaultArabicVoiceId,
+    string EnglishTtsProviderId = VoiceModelCatalog.DefaultEnglishTtsProviderId,
+    string EnglishVoiceId = VoiceModelCatalog.DefaultEnglishVoiceId,
+    double TtsSpeechRate = 1.0,
+    string TtsReplyLanguage = VoiceModelCatalog.TtsReplyMatch,
+    string TtsStyle = VoiceModelCatalog.TtsStyleConcise);
 
 public sealed record InstallProgress(double Percent, string Status, string Detail);
 
@@ -76,25 +87,62 @@ public static class InstallerEngine
 
     public static void MergeAutoUpdatePreference(bool enabled, string? settingsPath = null)
     {
+        MergeSettingsJson(root => root["EnableAutoUpdateCheck"] = enabled, settingsPath);
+    }
+
+    public static void MergeInstallerPreferences(InstallOptions options, string? settingsPath = null)
+    {
+        var effectiveSttId = options.DownloadWhisperVoice
+            ? (VoiceModelCatalog.FindSttTier(options.SelectedSttModelId)?.Id ?? VoiceModelCatalog.DefaultSttModelId)
+            : VoiceModelCatalog.NoneSttModelId;
+
+        var arProvider = VoiceModelCatalog.IsProviderSelectableForLanguage(options.ArabicTtsProviderId, "ar")
+            ? options.ArabicTtsProviderId
+            : VoiceModelCatalog.DefaultArabicTtsProviderId;
+        var arVoice = VoiceModelCatalog.FindTtsVoice(arProvider, options.ArabicVoiceId)?.VoiceId
+            ?? VoiceModelCatalog.GetVoicesForLanguage(arProvider, "ar").FirstOrDefault()?.VoiceId
+            ?? VoiceModelCatalog.DefaultArabicVoiceId;
+
+        var enProvider = VoiceModelCatalog.IsProviderSelectableForLanguage(options.EnglishTtsProviderId, "en")
+            ? options.EnglishTtsProviderId
+            : VoiceModelCatalog.DefaultEnglishTtsProviderId;
+        var enVoice = VoiceModelCatalog.FindTtsVoice(enProvider, options.EnglishVoiceId)?.VoiceId
+            ?? VoiceModelCatalog.GetVoicesForLanguage(enProvider, "en").FirstOrDefault()?.VoiceId
+            ?? VoiceModelCatalog.DefaultEnglishVoiceId;
+
+        MergeSettingsJson(root =>
+        {
+            root["EnableAutoUpdateCheck"] = options.EnableAutoUpdateCheck;
+            root["SelectedSttModelId"] = effectiveSttId;
+            root["SttLanguageMode"] = VoiceModelCatalog.NormalizeSttLanguageMode(options.SttLanguageMode);
+            root["TtsActivationMode"] = VoiceModelCatalog.NormalizeTtsActivationMode(options.TtsActivationMode);
+            root["ArabicTtsProviderId"] = arProvider;
+            root["ArabicVoiceId"] = arVoice;
+            root["EnglishTtsProviderId"] = enProvider;
+            root["EnglishVoiceId"] = enVoice;
+            root["TtsSpeechRate"] = VoiceModelCatalog.ClampSpeechRate(options.TtsSpeechRate);
+            root["TtsReplyLanguage"] = VoiceModelCatalog.NormalizeTtsReplyLanguage(options.TtsReplyLanguage);
+            root["TtsStyle"] = VoiceModelCatalog.NormalizeTtsStyle(options.TtsStyle);
+        }, settingsPath);
+    }
+
+    private static void MergeSettingsJson(Action<JsonObject> mutator, string? settingsPath = null)
+    {
         var path = string.IsNullOrWhiteSpace(settingsPath) ? DefaultSettingsFilePath : settingsPath;
         JsonObject root;
         try
         {
             if (File.Exists(path))
-            {
                 root = JsonNode.Parse(File.ReadAllText(path)) as JsonObject ?? new JsonObject();
-            }
             else
-            {
                 root = new JsonObject();
-            }
         }
         catch
         {
             root = new JsonObject();
         }
 
-        root["EnableAutoUpdateCheck"] = enabled;
+        mutator(root);
 
         var dir = Path.GetDirectoryName(path);
         if (!string.IsNullOrWhiteSpace(dir)) Directory.CreateDirectory(dir);
@@ -192,26 +240,37 @@ public static class InstallerEngine
         StopRunningPilotProcesses();
         Directory.CreateDirectory(installDir);
 
-        // 1. Extract embedded self-contained payload (5% -> 45%)
+        // 1. Extract embedded self-contained payload (5% -> 40%)
         await ExtractEmbeddedPayloadAsync(installDir, progress, ct);
 
-        using var http = new HttpClient { Timeout = TimeSpan.FromMinutes(15) };
-        http.DefaultRequestHeaders.UserAgent.ParseAdd("AntigravityDesktopPilot-Setup/1.0");
+        using var http = new HttpClient { Timeout = TimeSpan.FromMinutes(30) };
+        http.DefaultRequestHeaders.UserAgent.ParseAdd("AntigravityDesktopPilot-Setup/1.2");
+        using var downloader = new ModelDownloadService(http);
 
-        // 2. Download & SHA-256 verify NexusWindows v3.20.14 (45% -> 65%)
+        // 2. Download & SHA-256 verify NexusWindows v3.20.14 (40% -> 55%)
         await EnsureNexusWindowsAsync(http, installDir, progress, ct);
 
-        // 3. Optionally download & SHA-256 verify local Whisper voice model (65% -> 92%)
-        if (options.DownloadWhisperVoice)
+        // 3. Download & SHA-256 verify chosen Whisper STT tier into persistent %LOCALAPPDATA%\models\stt\ (55% -> 82%)
+        var sttTier = options.DownloadWhisperVoice ? VoiceModelCatalog.FindSttTier(options.SelectedSttModelId) : null;
+        if (sttTier is not null && !sttTier.IsNoneOption)
         {
-            await EnsureWhisperModelAsync(http, installDir, progress, ct);
+            var destPath = VoiceModelCatalog.GetSttModelPath(sttTier.Id);
+            var sttProgress = new Progress<ModelDownloadProgress>(p =>
+            {
+                double mapped = 55.0 + (27.0 * Math.Clamp(p.Percent / 100.0, 0, 1));
+                progress.Report(new InstallProgress(mapped, p.Status, p.Detail));
+            });
+            await downloader.DownloadAndVerifyAsync(sttTier.ToArtifactSpec(), destPath, sttProgress, maxRetries: 2, ct: ct);
         }
         else
         {
-            progress.Report(new InstallProgress(92, "Skipped optional offline voice model.", "You can re-run Setup anytime to add local voice."));
+            progress.Report(new InstallProgress(82, "Skipped offline Whisper STT model.", "You can install any Whisper tier anytime from Settings."));
         }
 
-        // 4. Create Desktop & Start Menu shortcuts (92% -> 100%)
+        // 4. Download selected offline Piper TTS runtime + voice models if chosen in Step 2 (82% -> 92%)
+        await EnsureSelectedOfflineTtsAsync(downloader, options, progress, ct);
+
+        // 5. Create Desktop & Start Menu shortcuts (92% -> 97%)
         progress.Report(new InstallProgress(95, "Creating shortcuts…", "Wiring custom Antigravity Desktop Pilot icon"));
         var appExe = Path.Combine(installDir, "DesktopPilot.App.exe");
         var iconPath = Path.Combine(installDir, "assets", "antigravity-desktop-pilot.ico");
@@ -240,12 +299,64 @@ public static class InstallerEngine
             }
         }
 
-        // 5. Persist auto-update preference (merging with any existing settings) and apply optional Startup shortcut
-        progress.Report(new InstallProgress(98, "Applying preferences & startup options…", "Preserving existing user settings"));
-        MergeAutoUpdatePreference(options.EnableAutoUpdateCheck);
+        // 6. Persist all wizard preferences into %LOCALAPPDATA%\AntigravityDesktopPilot\settings.json & Startup shortcut
+        progress.Report(new InstallProgress(98, "Saving Voice, STT & Startup preferences…", "Merging cleanly into settings.json"));
+        MergeInstallerPreferences(options);
         ApplyStartupShortcut(options.StartWithWindows, appExe, installDir, iconPath);
 
         progress.Report(new InstallProgress(100, "Installation complete!", $"Installed to {installDir}"));
+    }
+
+    private static async Task EnsureSelectedOfflineTtsAsync(
+        ModelDownloadService downloader,
+        InstallOptions options,
+        IProgress<InstallProgress> progress,
+        CancellationToken ct)
+    {
+        var piperVoices = new List<TtsVoiceDescriptor>();
+        if (string.Equals(options.ArabicTtsProviderId, VoiceModelCatalog.TtsProviderPiper, StringComparison.OrdinalIgnoreCase) &&
+            VoiceModelCatalog.FindTtsVoice(VoiceModelCatalog.TtsProviderPiper, options.ArabicVoiceId) is { } arV)
+        {
+            piperVoices.Add(arV);
+        }
+        if (string.Equals(options.EnglishTtsProviderId, VoiceModelCatalog.TtsProviderPiper, StringComparison.OrdinalIgnoreCase) &&
+            VoiceModelCatalog.FindTtsVoice(VoiceModelCatalog.TtsProviderPiper, options.EnglishVoiceId) is { } enV &&
+            !piperVoices.Any(v => v.VoiceId == enV.VoiceId))
+        {
+            piperVoices.Add(enV);
+        }
+
+        if (piperVoices.Count == 0)
+        {
+            progress.Report(new InstallProgress(92, "Voice output configured.", "Selected TTS voices ready."));
+            return;
+        }
+
+        var runtimeDir = Path.Combine(VoiceModelCatalog.GetTtsDirectory(), "piper", "runtime");
+        var piperExe = Path.Combine(runtimeDir, "piper", "piper.exe");
+        if (!File.Exists(piperExe))
+        {
+            var zipDest = Path.Combine(runtimeDir, VoiceModelCatalog.PiperWindowsRuntimeArtifact.FileName);
+            var rtProgress = new Progress<ModelDownloadProgress>(p =>
+                progress.Report(new InstallProgress(82.0 + (4.0 * p.Percent / 100.0), p.Status, p.Detail)));
+            await downloader.DownloadAndVerifyAsync(VoiceModelCatalog.PiperWindowsRuntimeArtifact, zipDest, rtProgress, maxRetries: 2, ct: ct);
+            ZipFile.ExtractToDirectory(zipDest, runtimeDir, overwriteFiles: true);
+            try { File.Delete(zipDest); } catch { }
+        }
+
+        double perVoiceSpan = 6.0 / piperVoices.Count;
+        for (int i = 0; i < piperVoices.Count; i++)
+        {
+            var voice = piperVoices[i];
+            double basePct = 86.0 + (i * perVoiceSpan);
+            foreach (var art in voice.Artifacts)
+            {
+                var dest = Path.Combine(VoiceModelCatalog.DefaultModelsRoot, art.RelativeSubDir, art.FileName);
+                var vp = new Progress<ModelDownloadProgress>(p =>
+                    progress.Report(new InstallProgress(basePct + (perVoiceSpan * p.Percent / 100.0), p.Status, p.Detail)));
+                await downloader.DownloadAndVerifyAsync(art, dest, vp, maxRetries: 2, ct: ct);
+            }
+        }
     }
 
     private static void StopRunningPilotProcesses()
@@ -289,7 +400,7 @@ public static class InstallerEngine
 
             if (i % 8 == 0 || i == entries.Count - 1)
             {
-                double pct = 5.0 + (40.0 * (i + 1) / total);
+                double pct = 5.0 + (35.0 * (i + 1) / total);
                 progress.Report(new InstallProgress(pct, "Installing application files…", $"{i + 1} / {total} files ({entry.Name})"));
             }
         }
@@ -303,7 +414,7 @@ public static class InstallerEngine
 
         if (VerifySha256(nexusExe, NexusExeSha256))
         {
-            progress.Report(new InstallProgress(65, "NexusWindows v3.20.14 verified.", "Already up to date."));
+            progress.Report(new InstallProgress(55, "NexusWindows v3.20.14 verified.", "Already up to date."));
             return;
         }
 
@@ -311,8 +422,8 @@ public static class InstallerEngine
         var tempExtract = Path.Combine(Path.GetTempPath(), $"NexusWindows-extract-{Guid.NewGuid():N}");
         try
         {
-            await DownloadFileWithProgressAsync(http, NexusUrl, tempZip, 45, 60, "Downloading NexusWindows v3.20.14 (~13 MB)…", progress, ct);
-            progress.Report(new InstallProgress(61, "Verifying NexusWindows SHA-256…", "Checking archive integrity"));
+            await DownloadFileWithProgressAsync(http, NexusUrl, tempZip, 40, 51, "Downloading NexusWindows v3.20.14 (~13 MB)…", progress, ct);
+            progress.Report(new InstallProgress(52, "Verifying NexusWindows SHA-256…", "Checking archive integrity"));
             if (!VerifySha256(tempZip, NexusZipSha256))
                 throw new InvalidOperationException("SHA-256 verification failed for NexusWindows-win-x64.zip.");
 
@@ -329,41 +440,12 @@ public static class InstallerEngine
             if (!VerifySha256(nexusExe, NexusExeSha256))
                 throw new InvalidOperationException("SHA-256 verification failed for extracted NexusWindows.exe.");
 
-            progress.Report(new InstallProgress(65, "NexusWindows v3.20.14 verified.", "SHA-256 checksum matched."));
+            progress.Report(new InstallProgress(55, "NexusWindows v3.20.14 verified.", "SHA-256 checksum matched."));
         }
         finally
         {
             try { if (File.Exists(tempZip)) File.Delete(tempZip); } catch { }
             try { if (Directory.Exists(tempExtract)) Directory.Delete(tempExtract, true); } catch { }
-        }
-    }
-
-    private static async Task EnsureWhisperModelAsync(HttpClient http, string installDir, IProgress<InstallProgress> progress, CancellationToken ct)
-    {
-        var whisperDir = Path.Combine(installDir, "vendor", "whisper-models");
-        var whisperFile = Path.Combine(whisperDir, "ggml-small-q5_1.bin");
-        Directory.CreateDirectory(whisperDir);
-
-        if (VerifySha256(whisperFile, WhisperSha256))
-        {
-            progress.Report(new InstallProgress(92, "Whisper voice model verified.", "Already up to date."));
-            return;
-        }
-
-        var tempFile = Path.Combine(whisperDir, $"ggml-small-q5_1.bin.tmp.{Guid.NewGuid():N}");
-        try
-        {
-            await DownloadFileWithProgressAsync(http, WhisperUrl, tempFile, 65, 90, "Downloading offline Whisper voice model (~181 MB)…", progress, ct);
-            progress.Report(new InstallProgress(91, "Verifying Whisper model SHA-256…", "Checking model integrity"));
-            if (!VerifySha256(tempFile, WhisperSha256))
-                throw new InvalidOperationException("SHA-256 verification failed for ggml-small-q5_1.bin.");
-
-            File.Move(tempFile, whisperFile, overwrite: true);
-            progress.Report(new InstallProgress(92, "Whisper voice model verified.", "Offline Arabic + English voice ready."));
-        }
-        finally
-        {
-            try { if (File.Exists(tempFile)) File.Delete(tempFile); } catch { }
         }
     }
 
@@ -402,13 +484,8 @@ public static class InstallerEngine
         }
     }
 
-    public static bool VerifySha256(string path, string expectedHex)
-    {
-        if (!File.Exists(path)) return false;
-        using var fs = File.OpenRead(path);
-        var hash = SHA256.HashData(fs);
-        return string.Equals(Convert.ToHexStringLower(hash), expectedHex, StringComparison.OrdinalIgnoreCase);
-    }
+    public static bool VerifySha256(string path, string expectedHex) =>
+        ModelDownloadService.VerifySha256(path, expectedHex);
 
     private static void CreateShortcut(string shortcutPath, string targetPath, string workingDir, string iconPath, string description)
     {

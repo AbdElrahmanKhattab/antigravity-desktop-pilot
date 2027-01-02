@@ -13,6 +13,15 @@
     <Authors>AbdElrahman Khattab</Authors>
   </PropertyGroup>
   <ItemGroup>
+    <!-- Zero-bloat shared catalog, downloader, and RAM-only preview sources (never pulls Whisper Vulkan into Setup.exe) -->
+    <Compile Include="..\DesktopPilot.Core\Voice\VoiceModelCatalog.cs" Link="Shared\VoiceModelCatalog.cs" />
+    <Compile Include="..\DesktopPilot.Core\Voice\ModelDownloadService.cs" Link="Shared\ModelDownloadService.cs" />
+    <Compile Include="..\DesktopPilot.Core\Voice\IVoiceOutputProvider.cs" Link="Shared\IVoiceOutputProvider.cs" />
+    <Compile Include="..\DesktopPilot.Core\Voice\EdgeNeuralTtsProvider.cs" Link="Shared\EdgeNeuralTtsProvider.cs" />
+    <Compile Include="..\DesktopPilot.Core\Voice\VoicePreviewService.cs" Link="Shared\VoicePreviewService.cs" />
+    <Compile Include="..\DesktopPilot.App\Native\Win32RamAudioPlayer.cs" Link="Shared\Win32RamAudioPlayer.cs" />
+  </ItemGroup>
+  <ItemGroup>
     <Resource Include="..\..\assets\antigravity-desktop-pilot-icon-squircle-1024.png" Link="Assets\logo.png" />
     <Resource Include="..\..\assets\antigravity-desktop-pilot.ico" Link="Assets\app.ico" />
     <EmbeddedResource Include="$(PayloadZipPath)" LogicalName="DesktopPilot.Payload.zip" Condition="'$(PayloadZipPath)' != '' and Exists('$(PayloadZipPath)')" />
