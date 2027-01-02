@@ -87,6 +87,22 @@ public static class VoiceModelCatalog
         SizeBytes: 22_477_236,
         RelativeSubDir: "tts\\piper\\runtime");
 
+    public static ModelArtifactSpec KokoroWindowsRuntimeArtifact { get; } = new(
+        Id: "kokoro-sherpa-onnx-win-x64-runtime",
+        FileName: "sherpa-onnx-v2.0.4-win-x64-shared-MT-MinSizeRel.tar.bz2",
+        DownloadUrl: "https://github.com/k2-fsa/sherpa-onnx/releases/download/v2.0.4/sherpa-onnx-v2.0.4-win-x64-shared-MT-MinSizeRel.tar.bz2",
+        ExpectedSha256: "01850aed9278985d6aaced805a1da3eb4f01247bd33037b4bf1195c5bae0c6af",
+        SizeBytes: 29_711_815,
+        RelativeSubDir: "tts\\kokoro\\runtime");
+
+    public static ModelArtifactSpec KokoroEnglishModelArtifact { get; } = new(
+        Id: "kokoro-int8-en-v0_19",
+        FileName: "kokoro-int8-en-v0_19.tar.bz2",
+        DownloadUrl: "https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/kokoro-int8-en-v0_19.tar.bz2",
+        ExpectedSha256: "c9f0dd393615805b0bab050c340834d5e684e732aec91c0e860cd30e982c08bd",
+        SizeBytes: 103_248_205,
+        RelativeSubDir: "tts\\kokoro\\model");
+
     public static string DefaultModelsRoot => Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
         "AntigravityDesktopPilot",
@@ -183,7 +199,7 @@ public static class VoiceModelCatalog
             IsOnline: false,
             SupportsArabic: false,
             SupportsEnglish: true,
-            SizeHint: "~103 MB pack",
+            SizeHint: "~127 MB pack",
             ArabicDisabledTag: "English Only",
             Description: "Studio-quality offline English TTS — one download unlocks all Kokoro English voices."),
         new(

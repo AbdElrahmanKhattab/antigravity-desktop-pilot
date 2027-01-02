@@ -355,11 +355,15 @@ public partial class SettingsWindow : Window
 
     private void UpdateOfflineVoiceInstallButtons()
     {
-        UpdateSingleVoiceInstallBtn(ArabicProviderCombo, ArabicVoiceCombo, DownloadArabicVoiceBtn);
-        UpdateSingleVoiceInstallBtn(EnglishProviderCombo, EnglishVoiceCombo, DownloadEnglishVoiceBtn);
+        UpdateSingleVoiceInstallBtn(ArabicProviderCombo, ArabicVoiceCombo, DownloadArabicVoiceBtn, ArabicVoiceStatusText);
+        UpdateSingleVoiceInstallBtn(EnglishProviderCombo, EnglishVoiceCombo, DownloadEnglishVoiceBtn, EnglishVoiceStatusText);
     }
 
-    private void UpdateSingleVoiceInstallBtn(System.Windows.Controls.ComboBox provCombo, System.Windows.Controls.ComboBox voiceCombo, System.Windows.Controls.Button btn)
+    private void UpdateSingleVoiceInstallBtn(
+        System.Windows.Controls.ComboBox provCombo,
+        System.Windows.Controls.ComboBox voiceCombo,
+        System.Windows.Controls.Button btn,
+        TextBlock? statusText)
     {
         if (btn is null) return;
         var pid = GetSelectedTag(provCombo, "edge");
@@ -371,10 +375,46 @@ public partial class SettingsWindow : Window
             btn.Visibility = Visibility.Visible;
             btn.Content = ready ? "Installed ✓" : "Install (~60 MB)";
             btn.IsEnabled = !_isDownloading && !ready;
+            if (statusText is not null)
+            {
+                statusText.Text = ready
+                    ? $"✓ Offline Piper voice ready ({vid})"
+                    : "⚠ Not downloaded yet — click Install (~60 MB), otherwise Pilot falls back to Windows Built-in.";
+                statusText.Foreground = BrushFrom(ready ? "#34D399" : "#F59E0B");
+            }
+        }
+        else if (pid == VoiceModelCatalog.TtsProviderKokoro)
+        {
+            var kokoro = new KokoroTtsProvider();
+            bool ready = kokoro.IsAvailableForVoice(vid);
+            btn.Visibility = Visibility.Visible;
+            btn.Content = ready ? "Installed ✓" : "Install (~127 MB)";
+            btn.IsEnabled = !_isDownloading && !ready;
+            if (statusText is not null)
+            {
+                statusText.Text = ready
+                    ? $"✓ Offline Kokoro-82M pack ready ({vid})"
+                    : "⚠ Not downloaded yet — click Install (~127 MB) to unlock all Kokoro English voices (otherwise falls back to Windows Built-in).";
+                statusText.Foreground = BrushFrom(ready ? "#34D399" : "#F59E0B");
+            }
+        }
+        else if (pid == VoiceModelCatalog.TtsProviderEdge)
+        {
+            btn.Visibility = Visibility.Collapsed;
+            if (statusText is not null)
+            {
+                statusText.Text = "✓ Ready (Online Edge Neural · 0 MB · auto-switches offline during Sensitive Session)";
+                statusText.Foreground = BrushFrom("#64748B");
+            }
         }
         else
         {
             btn.Visibility = Visibility.Collapsed;
+            if (statusText is not null)
+            {
+                statusText.Text = "✓ Ready (Windows Built-in offline fallback · 0 MB)";
+                statusText.Foreground = BrushFrom("#64748B");
+            }
         }
     }
 
@@ -422,11 +462,49 @@ public partial class SettingsWindow : Window
         RefreshDiskUsageAndStatus();
     }
 
-    private async void DownloadArabicVoiceBtn_Click(object sender, RoutedEventArgs e) =>
-        await InstallPiperVoiceAsync(GetSelectedTag(ArabicVoiceCombo, ""));
+    private async void DownloadArabicVoiceBtn_Click(object sender, RoutedEventArgs e)
+    {
+        var pid = GetSelectedTag(ArabicProviderCombo, "edge");
+        if (pid == VoiceModelCatalog.TtsProviderPiper)
+            await InstallPiperVoiceAsync(GetSelectedTag(ArabicVoiceCombo, ""));
+    }
 
-    private async void DownloadEnglishVoiceBtn_Click(object sender, RoutedEventArgs e) =>
-        await InstallPiperVoiceAsync(GetSelectedTag(EnglishVoiceCombo, ""));
+    private async void DownloadEnglishVoiceBtn_Click(object sender, RoutedEventArgs e)
+    {
+        var pid = GetSelectedTag(EnglishProviderCombo, "edge");
+        if (pid == VoiceModelCatalog.TtsProviderPiper)
+            await InstallPiperVoiceAsync(GetSelectedTag(EnglishVoiceCombo, ""));
+        else if (pid == VoiceModelCatalog.TtsProviderKokoro)
+            await InstallKokoroPackAsync();
+    }
+
+    private async Task InstallKokoroPackAsync()
+    {
+        if (_isDownloading) return;
+        await RunTrackedDownloadAsync(async (progress, ct) =>
+        {
+            var kokoro = new KokoroTtsProvider();
+            var runtimeDir = Path.Combine(VoiceModelCatalog.GetTtsDirectory(), "kokoro", "runtime");
+            if (!File.Exists(kokoro.RuntimeExePath))
+            {
+                var rtArchive = Path.Combine(runtimeDir, VoiceModelCatalog.KokoroWindowsRuntimeArtifact.FileName);
+                await _downloader.DownloadAndVerifyAsync(VoiceModelCatalog.KokoroWindowsRuntimeArtifact, rtArchive, progress, maxRetries: 2, ct: ct);
+                progress.Report(new ModelDownloadProgress(0, 0, 0, 99, "Extracting Kokoro runtime…", VoiceModelCatalog.KokoroWindowsRuntimeArtifact.FileName));
+                await ModelDownloadService.ExtractTarBz2Async(rtArchive, runtimeDir, ct);
+                try { File.Delete(rtArchive); } catch { }
+            }
+
+            var modelDir = Path.Combine(VoiceModelCatalog.GetTtsDirectory(), "kokoro", "model");
+            if (!File.Exists(Path.Combine(kokoro.ModelDir, "model.int8.onnx")))
+            {
+                var modelArchive = Path.Combine(modelDir, VoiceModelCatalog.KokoroEnglishModelArtifact.FileName);
+                await _downloader.DownloadAndVerifyAsync(VoiceModelCatalog.KokoroEnglishModelArtifact, modelArchive, progress, maxRetries: 2, ct: ct);
+                progress.Report(new ModelDownloadProgress(0, 0, 0, 99, "Extracting Kokoro-82M English voices…", VoiceModelCatalog.KokoroEnglishModelArtifact.FileName));
+                await ModelDownloadService.ExtractTarBz2Async(modelArchive, modelDir, ct);
+                try { File.Delete(modelArchive); } catch { }
+            }
+        }, UpdateOfflineVoiceInstallButtons);
+    }
 
     private async Task InstallPiperVoiceAsync(string voiceId)
     {

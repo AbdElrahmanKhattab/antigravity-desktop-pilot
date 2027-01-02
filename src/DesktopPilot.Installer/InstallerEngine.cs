@@ -326,35 +326,68 @@ public static class InstallerEngine
             piperVoices.Add(enV);
         }
 
-        if (piperVoices.Count == 0)
+        bool wantsKokoro = string.Equals(options.EnglishTtsProviderId, VoiceModelCatalog.TtsProviderKokoro, StringComparison.OrdinalIgnoreCase);
+
+        if (piperVoices.Count == 0 && !wantsKokoro)
         {
             progress.Report(new InstallProgress(92, "Voice output configured.", "Selected TTS voices ready."));
             return;
         }
 
-        var runtimeDir = Path.Combine(VoiceModelCatalog.GetTtsDirectory(), "piper", "runtime");
-        var piperExe = Path.Combine(runtimeDir, "piper", "piper.exe");
-        if (!File.Exists(piperExe))
+        if (piperVoices.Count > 0)
         {
-            var zipDest = Path.Combine(runtimeDir, VoiceModelCatalog.PiperWindowsRuntimeArtifact.FileName);
-            var rtProgress = new Progress<ModelDownloadProgress>(p =>
-                progress.Report(new InstallProgress(82.0 + (4.0 * p.Percent / 100.0), p.Status, p.Detail)));
-            await downloader.DownloadAndVerifyAsync(VoiceModelCatalog.PiperWindowsRuntimeArtifact, zipDest, rtProgress, maxRetries: 2, ct: ct);
-            ZipFile.ExtractToDirectory(zipDest, runtimeDir, overwriteFiles: true);
-            try { File.Delete(zipDest); } catch { }
+            var runtimeDir = Path.Combine(VoiceModelCatalog.GetTtsDirectory(), "piper", "runtime");
+            var piperExe = Path.Combine(runtimeDir, "piper", "piper.exe");
+            if (!File.Exists(piperExe))
+            {
+                var zipDest = Path.Combine(runtimeDir, VoiceModelCatalog.PiperWindowsRuntimeArtifact.FileName);
+                var rtProgress = new Progress<ModelDownloadProgress>(p =>
+                    progress.Report(new InstallProgress(82.0 + (2.5 * p.Percent / 100.0), p.Status, p.Detail)));
+                await downloader.DownloadAndVerifyAsync(VoiceModelCatalog.PiperWindowsRuntimeArtifact, zipDest, rtProgress, maxRetries: 2, ct: ct);
+                ZipFile.ExtractToDirectory(zipDest, runtimeDir, overwriteFiles: true);
+                try { File.Delete(zipDest); } catch { }
+            }
+
+            double perVoiceSpan = (wantsKokoro ? 3.5 : 6.0) / piperVoices.Count;
+            for (int i = 0; i < piperVoices.Count; i++)
+            {
+                var voice = piperVoices[i];
+                double basePct = 84.5 + (i * perVoiceSpan);
+                foreach (var art in voice.Artifacts)
+                {
+                    var dest = Path.Combine(VoiceModelCatalog.DefaultModelsRoot, art.RelativeSubDir, art.FileName);
+                    var vp = new Progress<ModelDownloadProgress>(p =>
+                        progress.Report(new InstallProgress(basePct + (perVoiceSpan * p.Percent / 100.0), p.Status, p.Detail)));
+                    await downloader.DownloadAndVerifyAsync(art, dest, vp, maxRetries: 2, ct: ct);
+                }
+            }
         }
 
-        double perVoiceSpan = 6.0 / piperVoices.Count;
-        for (int i = 0; i < piperVoices.Count; i++)
+        if (wantsKokoro)
         {
-            var voice = piperVoices[i];
-            double basePct = 86.0 + (i * perVoiceSpan);
-            foreach (var art in voice.Artifacts)
+            var runtimeDir = Path.Combine(VoiceModelCatalog.GetTtsDirectory(), "kokoro", "runtime");
+            bool hasRt = Directory.Exists(runtimeDir) &&
+                Directory.EnumerateFiles(runtimeDir, "sherpa-onnx-offline-tts.exe", SearchOption.AllDirectories).Any();
+            if (!hasRt)
             {
-                var dest = Path.Combine(VoiceModelCatalog.DefaultModelsRoot, art.RelativeSubDir, art.FileName);
-                var vp = new Progress<ModelDownloadProgress>(p =>
-                    progress.Report(new InstallProgress(basePct + (perVoiceSpan * p.Percent / 100.0), p.Status, p.Detail)));
-                await downloader.DownloadAndVerifyAsync(art, dest, vp, maxRetries: 2, ct: ct);
+                var rtArchive = Path.Combine(runtimeDir, VoiceModelCatalog.KokoroWindowsRuntimeArtifact.FileName);
+                var rtProg = new Progress<ModelDownloadProgress>(p =>
+                    progress.Report(new InstallProgress(88.0 + (1.5 * p.Percent / 100.0), p.Status, p.Detail)));
+                await downloader.DownloadAndVerifyAsync(VoiceModelCatalog.KokoroWindowsRuntimeArtifact, rtArchive, rtProg, maxRetries: 2, ct: ct);
+                await ModelDownloadService.ExtractTarBz2Async(rtArchive, runtimeDir, ct);
+                try { File.Delete(rtArchive); } catch { }
+            }
+
+            var modelDir = Path.Combine(VoiceModelCatalog.GetTtsDirectory(), "kokoro", "model");
+            var modelOnnx = Path.Combine(modelDir, "kokoro-int8-en-v0_19", "model.int8.onnx");
+            if (!File.Exists(modelOnnx))
+            {
+                var mArchive = Path.Combine(modelDir, VoiceModelCatalog.KokoroEnglishModelArtifact.FileName);
+                var mProg = new Progress<ModelDownloadProgress>(p =>
+                    progress.Report(new InstallProgress(89.5 + (2.5 * p.Percent / 100.0), p.Status, p.Detail)));
+                await downloader.DownloadAndVerifyAsync(VoiceModelCatalog.KokoroEnglishModelArtifact, mArchive, mProg, maxRetries: 2, ct: ct);
+                await ModelDownloadService.ExtractTarBz2Async(mArchive, modelDir, ct);
+                try { File.Delete(mArchive); } catch { }
             }
         }
     }

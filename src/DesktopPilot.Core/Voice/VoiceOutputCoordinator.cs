@@ -171,12 +171,12 @@ public sealed class VoiceOutputCoordinator : IDisposable
 
                 SetSpeaking(true);
                 var payload = await provider.SynthesizeAsync(item.Text, target.VoiceId, item.Prefs.TtsSpeechRate, linked.Token);
-                if (payload is null && target.ProviderId == VoiceModelCatalog.TtsProviderEdge)
+                if (payload is null)
                 {
-                    // Graceful offline fallback if Edge Neural network fails mid-turn
-                    var offlineTarget = ResolveTarget(lang, item.Prefs, isSensitiveSessionActive: true);
-                    if (offlineTarget is not null && _providers.TryGetValue(offlineTarget.ProviderId, out var fb))
-                        payload = await fb.SynthesizeAsync(item.Text, offlineTarget.VoiceId, item.Prefs.TtsSpeechRate, linked.Token);
+                    // Graceful fallback if the primary provider failed at runtime (e.g. network drop or native TTS crash)
+                    var fallbackTarget = ResolveFallbackExcluding(lang, target.ProviderId, item.IsSensitive);
+                    if (fallbackTarget is not null && _providers.TryGetValue(fallbackTarget.ProviderId, out var fb))
+                        payload = await fb.SynthesizeAsync(item.Text, fallbackTarget.VoiceId, item.Prefs.TtsSpeechRate, linked.Token);
                 }
 
                 if (payload is not null && payload.Bytes.Length > 0 && item.Generation == Interlocked.Read(ref _generation))
@@ -196,6 +196,27 @@ public sealed class VoiceOutputCoordinator : IDisposable
                     SetSpeaking(false);
             }
         }
+    }
+
+    private ResolvedTtsTarget? ResolveFallbackExcluding(string lang, string excludedProviderId, bool isSensitiveSessionActive)
+    {
+        string[] order = lang == "ar"
+            ? [VoiceModelCatalog.TtsProviderPiper, VoiceModelCatalog.TtsProviderWindows]
+            : [VoiceModelCatalog.TtsProviderPiper, VoiceModelCatalog.TtsProviderKokoro, VoiceModelCatalog.TtsProviderWindows];
+
+        foreach (var fbId in order)
+        {
+            if (string.Equals(fbId, excludedProviderId, StringComparison.OrdinalIgnoreCase)) continue;
+            if (!_providers.TryGetValue(fbId, out var fbProvider)) continue;
+            if (isSensitiveSessionActive && fbProvider.IsOnline) continue;
+
+            foreach (var v in VoiceModelCatalog.GetVoicesForLanguage(fbId, lang))
+            {
+                if (fbProvider.IsAvailableForVoice(v.VoiceId))
+                    return new ResolvedTtsTarget(fbProvider.ProviderId, v.VoiceId, FellBackOffline: true);
+            }
+        }
+        return null;
     }
 
     private void SetSpeaking(bool speaking)

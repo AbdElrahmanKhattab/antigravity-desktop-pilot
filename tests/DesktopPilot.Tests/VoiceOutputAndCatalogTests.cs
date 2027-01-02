@@ -229,6 +229,55 @@ public sealed class VoiceOutputAndCatalogTests
         Assert.Contains("PRIORITY_DETOUR_AND_RESUME", AcpSessionClient.OperationalRules);
     }
 
+    [Fact]
+    public void PiperTtsProvider_Sanitizes_MultiCodepoint_PhonemeKeys_Into_CompatSidecar_Without_Mutating_Original()
+    {
+        var tempDir = Path.Combine(Path.GetTempPath(), $"dp-piper-compat-{Guid.NewGuid():N}");
+        try
+        {
+            Directory.CreateDirectory(tempDir);
+            var origPath = Path.Combine(tempDir, "ar_JO-kareem-medium.onnx.json");
+            const string originalJson = """
+            {
+              "audio": { "sample_rate": 22050 },
+              "phoneme_id_map": {
+                "a": [14],
+                "x": [36],
+                "X": [156],
+                "aɪ": [161],
+                "aʊ": [162]
+              }
+            }
+            """;
+            File.WriteAllText(origPath, originalJson);
+
+            var compatPath = PiperTtsProvider.EnsureCompatibleConfigPath(origPath);
+            Assert.NotEqual(origPath, compatPath);
+            Assert.EndsWith(".compat.json", compatPath, StringComparison.OrdinalIgnoreCase);
+            Assert.True(File.Exists(compatPath));
+
+            // Original SHA-256 verified file stays untouched
+            Assert.Contains("aɪ", File.ReadAllText(origPath));
+
+            // Compat sidecar strips multi-codepoint keys while preserving single-codepoint keys (including case-sensitive x/X)
+            var compatText = File.ReadAllText(compatPath);
+            Assert.DoesNotContain("aɪ", compatText);
+            Assert.DoesNotContain("aʊ", compatText);
+            Assert.Contains("\"a\"", compatText);
+            Assert.Contains("\"x\"", compatText);
+            Assert.Contains("\"X\"", compatText);
+            Assert.Equal(22050, PiperTtsProvider.ReadSampleRateFromConfig(compatPath));
+
+            // Kokoro pinned SHA-256 runtime + model pack specs exist for 1-click install
+            Assert.Equal(64, VoiceModelCatalog.KokoroWindowsRuntimeArtifact.ExpectedSha256.Length);
+            Assert.Equal(64, VoiceModelCatalog.KokoroEnglishModelArtifact.ExpectedSha256.Length);
+        }
+        finally
+        {
+            if (Directory.Exists(tempDir)) Directory.Delete(tempDir, true);
+        }
+    }
+
     private sealed class FakeTtsProvider(string id, bool isOnline, string[] availableVoices) : IVoiceOutputProvider
     {
         public int CallCount { get; private set; }

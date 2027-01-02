@@ -527,6 +527,7 @@
                                                 <Button x:Name="PreviewArabicBtn" Grid.Column="4" Content="▶ Preview" Click="PreviewArabicBtn_Click" Style="{StaticResource PreviewBtn}"/>
                                                 <Button x:Name="DownloadArabicVoiceBtn" Grid.Column="6" Content="Install" Click="DownloadArabicVoiceBtn_Click" Style="{StaticResource GhostBtn}" Visibility="Collapsed"/>
                                             </Grid>
+                                            <TextBlock x:Name="ArabicVoiceStatusText" Text="" Foreground="#64748B" FontSize="11" Margin="0,7,0,0"/>
                                         </StackPanel>
                                     </Border>
 
@@ -549,6 +550,7 @@
                                                 <Button x:Name="PreviewEnglishBtn" Grid.Column="4" Content="▶ Preview" Click="PreviewEnglishBtn_Click" Style="{StaticResource PreviewBtn}"/>
                                                 <Button x:Name="DownloadEnglishVoiceBtn" Grid.Column="6" Content="Install" Click="DownloadEnglishVoiceBtn_Click" Style="{StaticResource GhostBtn}" Visibility="Collapsed"/>
                                             </Grid>
+                                            <TextBlock x:Name="EnglishVoiceStatusText" Text="" Foreground="#64748B" FontSize="11" Margin="0,7,0,0"/>
                                         </StackPanel>
                                     </Border>
 

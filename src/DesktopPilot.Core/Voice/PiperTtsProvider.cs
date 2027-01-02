@@ -64,6 +64,57 @@ public sealed class PiperTtsProvider : IVoiceOutputProvider
         }
     }
 
+    /// <summary>
+    /// Older Windows piper.exe builds (2023.11.14-2) abort with exit code -1073740791 if phoneme_id_map
+    /// contains multi-codepoint keys (such as "aɪ", "aʊ" in piper 1.5.0 Arabic configs like ar_JO-kareem-medium).
+    /// Keeps the original SHA-256 verified .onnx.json untouched and generates a sanitized .compat.json sidecar when needed.
+    /// </summary>
+    public static string EnsureCompatibleConfigPath(string configPath)
+    {
+        if (string.IsNullOrWhiteSpace(configPath) || !File.Exists(configPath))
+            return configPath;
+
+        try
+        {
+            var raw = File.ReadAllText(configPath, Encoding.UTF8);
+            if (JsonNode.Parse(raw) is not JsonObject root ||
+                root["phoneme_id_map"] is not JsonObject idMap)
+            {
+                return configPath;
+            }
+
+            var multiCodepointKeys = idMap
+                .Select(kv => kv.Key)
+                .Where(k => k.EnumerateRunes().Count() > 1)
+                .ToList();
+
+            if (multiCodepointKeys.Count == 0)
+                return configPath;
+
+            var compatPath = configPath.EndsWith(".onnx.json", StringComparison.OrdinalIgnoreCase)
+                ? configPath[..^".onnx.json".Length] + ".compat.json"
+                : configPath + ".compat.json";
+
+            if (File.Exists(compatPath) &&
+                File.GetLastWriteTimeUtc(compatPath) >= File.GetLastWriteTimeUtc(configPath))
+            {
+                return compatPath;
+            }
+
+            foreach (var badKey in multiCodepointKeys)
+                idMap.Remove(badKey);
+
+            var tmp = $"{compatPath}.{Guid.NewGuid():N}.tmp";
+            File.WriteAllText(tmp, root.ToJsonString(new System.Text.Json.JsonSerializerOptions { WriteIndented = true }), new UTF8Encoding(false));
+            File.Move(tmp, compatPath, overwrite: true);
+            return compatPath;
+        }
+        catch
+        {
+            return configPath;
+        }
+    }
+
     public async Task<TtsAudioPayload?> SynthesizeAsync(
         string text,
         string voiceId,
@@ -75,7 +126,7 @@ public sealed class PiperTtsProvider : IVoiceOutputProvider
 
         var exe = RuntimeExePath;
         var model = GetVoiceModelPath(voiceId);
-        var cfg = GetVoiceConfigPath(voiceId);
+        var cfg = EnsureCompatibleConfigPath(GetVoiceConfigPath(voiceId));
         int sampleRate = ReadSampleRateFromConfig(cfg);
 
         double clampedRate = VoiceModelCatalog.ClampSpeechRate(speechRate);

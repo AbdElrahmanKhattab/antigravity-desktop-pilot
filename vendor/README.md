@@ -36,6 +36,13 @@ Downloaded STT & TTS models are stored persistently under `%LOCALAPPDATA%\Antigr
 | `en_GB-alan-medium` | `voices/en_GB-alan-medium.onnx` | `149984ff0aedb53d9d5a0051f5ce5d0532bca5237d7a8f16ec624d4d98904dd1` |
 | `en_GB-alan-medium` | `voices/en_GB-alan-medium.onnx.json` | `7031e69a78c5341023de991664157704abc5c2e1e8068cdf0e91c7338fcfe685` |
 
+## Kokoro-82M Offline English TTS (`k2-fsa/sherpa-onnx` & `hexgrad/Kokoro-82M`, Apache-2.0)
+
+| Artifact | File (`models/tts/kokoro/...`) | Pinned SHA-256 |
+| :--- | :--- | :--- |
+| **sherpa-onnx Windows x64 Runtime (`v2.0.4`)** | `runtime/sherpa-onnx-v2.0.4-win-x64-shared-MT-MinSizeRel.tar.bz2` (~28.3 MB, on-demand) | `01850aed9278985d6aaced805a1da3eb4f01247bd33037b4bf1195c5bae0c6af` |
+| **Kokoro-82M English Model Pack (`int8 v0.19`)** | `model/kokoro-int8-en-v0_19.tar.bz2` (~98.5 MB, unlocks all 7 English speakers) | `c9f0dd393615805b0bab050c340834d5e684e732aec91c0e860cd30e982c08bd` |
+
 ## Bundled Offline Voice Previews & Licenses (`assets/voice-previews/`)
 
 All **22 catalog voices** ship with compact offline `.mp3` preview clips (~943 KB total) embedded directly inside `AntigravityDesktopPilot-Setup.exe` (`DesktopPilot.VoicePreviews.*`) and copied to `<InstallDir>\assets\voice-previews\`, so clicking **▶ Preview** plays strictly in RAM in `<50 ms` with zero network delay and zero temporary audio files on disk:
