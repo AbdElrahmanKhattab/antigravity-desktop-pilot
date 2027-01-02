@@ -18,13 +18,18 @@ namespace DesktopPilot.App.UI;
 public partial class HudWindow : Window
 {
     private const int GWL_EXSTYLE = -20;
+    private const int WS_EX_TRANSPARENT = 0x00000020;
     private const int WS_EX_NOACTIVATE = 0x08000000;
+    private const uint WDA_EXCLUDEFROMCAPTURE = 0x00000011;
 
     [DllImport("user32.dll", SetLastError = true)]
     private static extern int GetWindowLong(IntPtr hWnd, int nIndex);
 
     [DllImport("user32.dll", SetLastError = true)]
     private static extern int SetWindowLong(IntPtr hWnd, int nIndex, int dwNewLong);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern bool SetWindowDisplayAffinity(IntPtr hWnd, uint dwAffinity);
 
     private bool _webReady;
     private string? _pendingStateJson;
@@ -75,6 +80,11 @@ public partial class HudWindow : Window
     protected override void OnSourceInitialized(EventArgs e)
     {
         base.OnSourceInitialized(e);
+        var hwnd = new WindowInteropHelper(this).Handle;
+        if (hwnd != IntPtr.Zero)
+        {
+            try { SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE); } catch { }
+        }
         if (!_displayEventsSubscribed)
         {
             Microsoft.Win32.SystemEvents.DisplaySettingsChanged += OnDisplaySettingsChanged;
@@ -308,12 +318,13 @@ public partial class HudWindow : Window
         _ = HudWebView.CoreWebView2.ExecuteScriptAsync($"window.applyHudUpdate({json});");
     }
 
-    private void SetNoActivateStyle(bool enable)
+    private void SetCompactPassThroughStyle(bool enable)
     {
         var hwnd = new WindowInteropHelper(this).Handle;
         if (hwnd == IntPtr.Zero) return;
         int exStyle = GetWindowLong(hwnd, GWL_EXSTYLE);
-        int next = enable ? (exStyle | WS_EX_NOACTIVATE) : (exStyle & ~WS_EX_NOACTIVATE);
+        int flags = WS_EX_NOACTIVATE | WS_EX_TRANSPARENT;
+        int next = enable ? (exStyle | flags) : (exStyle & ~flags);
         SetWindowLong(hwnd, GWL_EXSTYLE, next);
     }
 
@@ -336,7 +347,8 @@ public partial class HudWindow : Window
                 }
 
                 _isCompactCorner = true;
-                SetNoActivateStyle(true);
+                SetCompactPassThroughStyle(true);
+                Opacity = 0.72;
                 Topmost = true;
                 var wa = GetCurrentMonitorWorkAreaInDip();
                 Width = 360;
@@ -349,7 +361,8 @@ public partial class HudWindow : Window
             {
                 _isCompactCorner = false;
                 Topmost = false;
-                SetNoActivateStyle(false);
+                Opacity = 1.0;
+                SetCompactPassThroughStyle(false);
                 if (_restoreBounds.Width > 300 && _restoreBounds.Height > 200)
                 {
                     Left = _restoreBounds.Left;

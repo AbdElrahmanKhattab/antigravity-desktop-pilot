@@ -20,7 +20,7 @@ public sealed class SafetyPolicy
     private static readonly HashSet<string> DefaultAllowedTools = new(StringComparer.OrdinalIgnoreCase)
     {
         "windows", "window", "look", "act", "launch", "memory_read", "memory_save", "key_burst", "repeat_until",
-        "screen_write", "screen_clear", "pilot_cursor"
+        "screen_write", "screen_clear", "pilot_cursor", "speak"
     };
 
     private static readonly HashSet<string> AllowedCursorActions = new(StringComparer.OrdinalIgnoreCase)
@@ -350,6 +350,14 @@ public sealed class SafetyPolicy
                 return new ToolValidationResult(false, "screen_write requires a non-empty 'text' string.");
             if (text.Length > 1200)
                 return new ToolValidationResult(false, "screen_write text exceeds 1200 characters.");
+        }
+        else if (toolName.Equals("speak", StringComparison.OrdinalIgnoreCase))
+        {
+            var text = args["text"]?.GetValue<string?>();
+            if (string.IsNullOrWhiteSpace(text))
+                return new ToolValidationResult(false, "speak requires a non-empty 'text' string.");
+            if (text.Length > 600)
+                return new ToolValidationResult(false, "speak text exceeds 600 characters.");
         }
         else if (toolName.Equals("pilot_cursor", StringComparison.OrdinalIgnoreCase))
         {

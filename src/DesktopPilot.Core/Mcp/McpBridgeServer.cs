@@ -65,6 +65,7 @@ public sealed class McpBridgeServer : IAsyncDisposable
     private readonly Dictionary<long, string> _hwndAppNames = new();
     private readonly List<TurnToolTraceEntry> _turnTrace = new();
     private readonly Queue<string> _liveSteeringQueue = new();
+    private readonly List<(int X, int Y)> _lastClickedPoints = new();
     private string? _lastTurnAppName;
     private string? _lastTurnAppVersion;
     private long? _lastActiveHwnd;
@@ -87,6 +88,7 @@ public sealed class McpBridgeServer : IAsyncDisposable
     public event Action<ScreenWriteCommand>? ScreenWriteRequested;
     public event Action<ScreenClearCommand>? ScreenClearRequested;
     public event Action<PilotCursorCommand>? PilotCursorRequested;
+    public event Action<string, bool>? SpeakRequested;
     public event Action<bool>? SessionAutoAllowChanged;
     public event Action<int>? McpToolsListed;
     public event Action<string, long>? ToolExecutionMeasured;
@@ -100,6 +102,7 @@ public sealed class McpBridgeServer : IAsyncDisposable
     public Func<long, string?>? WindowProcessNameResolver { get; set; }
     public Func<byte[], ScopeRect, ScopeRect, byte[]?>? SensitiveImageCropper { get; set; }
     public Func<byte[], string, (byte[] Bytes, string MimeType, int Width, int Height)?>? VisionImageAnnotator { get; set; }
+    public Func<byte[], string, int, int, IReadOnlyList<(int X, int Y)>?, (byte[] Bytes, string MimeType, int Width, int Height)?>? VisionImageAnnotatorWithContext { get; set; }
     public Func<int, int, (string Name, string ControlType)?>? ElementFromPointResolver { get; set; }
     public Func<long, byte[]?>? FrameThumbnailCapturer { get; set; }
 
@@ -166,6 +169,7 @@ public sealed class McpBridgeServer : IAsyncDisposable
             _hwndAppNames.Clear();
             _turnTrace.Clear();
             _liveSteeringQueue.Clear();
+            _lastClickedPoints.Clear();
             _lastTurnAppName = null;
             _lastTurnAppVersion = null;
             _lastActiveHwnd = null;
@@ -226,6 +230,7 @@ public sealed class McpBridgeServer : IAsyncDisposable
             _foregroundLeasedWindows.Clear();
             _turnTrace.Clear();
             _liveSteeringQueue.Clear();
+            _lastClickedPoints.Clear();
             _lastTurnAppName = null;
             _lastTurnAppVersion = null;
             _lastActiveHwnd = null;
@@ -390,6 +395,8 @@ public sealed class McpBridgeServer : IAsyncDisposable
                     filtered.Add(BuildScreenClearToolSchema());
                 if (_policy.AllowedTools.Contains("pilot_cursor"))
                     filtered.Add(BuildPilotCursorToolSchema());
+                if (_policy.AllowedTools.Contains("speak"))
+                    filtered.Add(BuildSpeakToolSchema());
 
                 upstream["result"]!["tools"] = filtered;
                 McpToolsListed?.Invoke(filtered.Count);
@@ -691,6 +698,11 @@ public sealed class McpBridgeServer : IAsyncDisposable
                 return HandlePilotCursor(idNode, targs, sensitiveScope);
             }
 
+            if (tname.Equals("speak", StringComparison.OrdinalIgnoreCase))
+            {
+                return HandleSpeak(idNode, targs, sensitiveScope);
+            }
+
             if (tname.Equals("launch", StringComparison.OrdinalIgnoreCase) &&
                 targs is not null &&
                 targs["args"] is JsonArray argsArr)
@@ -753,7 +765,7 @@ public sealed class McpBridgeServer : IAsyncDisposable
                     CheckAppVersionStaleness(resp);
                     RecordTurnTrace(tname, targs, resp, ranNativeBurst: false);
                     CompactToolResponse(tname, resp);
-                    AnnotateVisionImages(resp);
+                    AnnotateVisionImages(resp, TryGetWindowHwnd(targs));
                 }
             }
             else if (tname.Equals("act", StringComparison.OrdinalIgnoreCase))
@@ -766,9 +778,12 @@ public sealed class McpBridgeServer : IAsyncDisposable
                 {
                     RecordTurnTrace(tname, targs, resp, ranNativeBurst);
                     if (!ranNativeBurst)
+                    {
+                        RecordCoordinateClicksFromActArgs(targs, TryGetWindowHwnd(targs));
                         InvalidateElementCache();
+                    }
                     CompactToolResponse(tname, resp);
-                    AnnotateVisionImages(resp);
+                    AnnotateVisionImages(resp, TryGetWindowHwnd(targs));
                 }
             }
             else if (tname.Equals("launch", StringComparison.OrdinalIgnoreCase))
@@ -1126,10 +1141,24 @@ public sealed class McpBridgeServer : IAsyncDisposable
         return true;
     }
 
-    private void AnnotateVisionImages(JsonObject resp)
+    private void AnnotateVisionImages(JsonObject resp, long? targetHwnd = null)
     {
-        if (VisionImageAnnotator is null) return;
+        if (VisionImageAnnotatorWithContext is null && VisionImageAnnotator is null) return;
         if (resp["result"]?["content"] is not JsonArray contentArr || contentArr.Count == 0) return;
+
+        int originX = 0, originY = 0;
+        if (targetHwnd is long th && th > 0)
+            (originX, originY) = ResolveWindowOrigin(th);
+
+        List<(int X, int Y)>? clickedPoints = null;
+        lock (_stateLock)
+        {
+            if (_lastClickedPoints.Count > 0)
+            {
+                clickedPoints = _lastClickedPoints.ToList();
+                _lastClickedPoints.Clear();
+            }
+        }
 
         int annotatedW = 0;
         int annotatedH = 0;
@@ -1146,7 +1175,9 @@ public sealed class McpBridgeServer : IAsyncDisposable
             try
             {
                 var raw = Convert.FromBase64String(b64);
-                var stamped = VisionImageAnnotator(raw, mime);
+                var stamped = VisionImageAnnotatorWithContext is not null
+                    ? VisionImageAnnotatorWithContext(raw, mime, originX, originY, clickedPoints)
+                    : VisionImageAnnotator!(raw, mime);
                 if (stamped is { Bytes.Length: > 0 } res)
                 {
                     cObj["data"] = Convert.ToBase64String(res.Bytes);
@@ -1164,7 +1195,10 @@ public sealed class McpBridgeServer : IAsyncDisposable
 
         if (!annotatedAny || annotatedW <= 0 || annotatedH <= 0) return;
 
-        var note = $"\n[VISION_GRID: {annotatedW}x{annotatedH} px (origin 0,0; solid CYAN lines every 200px with CENTERED x,y pills; dashed AMBER lines at odd 100px: 100,300,500,700,900...). Each label marks the exact grid LINE crossing — a control/square between 800 and 900 has center ~850, NOT 800!]";
+        var clickHint = clickedPoints is { Count: > 0 }
+            ? $" Magenta CLICK(x,y) crosshair marks your last click(s) ({string.Join(", ", clickedPoints.Select(p => $"{p.X},{p.Y}"))}) — if it missed, shift directly to the target."
+            : "";
+        var note = $"\n[VISION_GRID: {annotatedW}x{annotatedH} px (unified screen origin {originX},{originY}; solid CYAN lines every 200px with CENTERED x,y pills; dashed AMBER lines at odd 100px). Every label is an exact screen pixel coordinate.{clickHint}]";
         var firstText = contentArr.OfType<JsonObject>()
             .FirstOrDefault(c => string.Equals(c["type"]?.GetValue<string?>(), "text", StringComparison.OrdinalIgnoreCase));
         if (firstText is not null)
@@ -1179,10 +1213,79 @@ public sealed class McpBridgeServer : IAsyncDisposable
         }
     }
 
+    private static readonly Regex ProminentButtonRegex = new(
+        @"\b(play|start|choose|continue|submit|new game|restart|rematch|confirm|next|ok|save|resign)\b",
+        RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+    public static string BuildExactRectsSummary(JsonObject? structuredContent)
+    {
+        if (structuredContent is null || structuredContent["elements"] is not JsonArray elems || elems.Count == 0)
+            return string.Empty;
+
+        int winW = 1920, winH = 1080;
+        if (TryParseBounds(structuredContent["frame"], out var frameRect) && frameRect.W > 0 && frameRect.H > 0)
+        {
+            winW = frameRect.W;
+            winH = frameRect.H;
+        }
+
+        var largeContainers = new List<(int Area, string Line)>();
+        var keyButtons = new List<string>();
+
+        foreach (var item in elems)
+        {
+            if (item is not JsonObject obj) continue;
+            if (!TryParseBounds(obj["bounds"] ?? obj["rect"] ?? obj["bbox"], out var r)) continue;
+            if (r.W <= 0 || r.H <= 0) continue;
+
+            int idx = obj["index"]?.GetValue<int?>() ?? -1;
+            var role = (obj["role"]?.GetValue<string?>() ?? "").Trim();
+            var name = (obj["name"]?.GetValue<string?>() ?? "").Trim();
+            int cx = r.X + r.W / 2;
+            int cy = r.Y + r.H / 2;
+
+            bool isFullWindowCover = r.W >= winW * 0.92 && r.H >= winH * 0.90;
+            if (idx > 1 && !isFullWindowCover && r.W >= 250 && r.H >= 250 &&
+                (role.Equals("group", StringComparison.OrdinalIgnoreCase) ||
+                 role.Equals("canvas", StringComparison.OrdinalIgnoreCase) ||
+                 role.Equals("image", StringComparison.OrdinalIgnoreCase) ||
+                 role.Equals("custom", StringComparison.OrdinalIgnoreCase) ||
+                 role.Equals("pane", StringComparison.OrdinalIgnoreCase) ||
+                 role.Equals("region", StringComparison.OrdinalIgnoreCase)))
+            {
+                var label = string.IsNullOrWhiteSpace(name) ? "" : $" \"{name[..Math.Min(28, name.Length)]}\"";
+                largeContainers.Add((r.W * r.H, $"[{idx}] {role}{label} rect=[{r.X},{r.Y},{r.W},{r.H}] center={cx},{cy}"));
+            }
+
+            if (keyButtons.Count < 6 &&
+                (role.Equals("button", StringComparison.OrdinalIgnoreCase) || role.Equals("link", StringComparison.OrdinalIgnoreCase)) &&
+                !string.IsNullOrWhiteSpace(name) &&
+                name.Length <= 32 &&
+                ProminentButtonRegex.IsMatch(name))
+            {
+                keyButtons.Add($"[{idx}] {role} \"{name}\" rect=[{r.X},{r.Y},{r.W},{r.H}] center={cx},{cy}");
+            }
+        }
+
+        var lines = new List<string>();
+        foreach (var c in largeContainers.OrderByDescending(x => x.Area).Take(4))
+            lines.Add(c.Line);
+        lines.AddRange(keyButtons);
+
+        if (lines.Count == 0) return string.Empty;
+        return "\n[EXACT_RECTS]\n" + string.Join("\n", lines);
+    }
+
     private static void CompactToolResponse(string toolName, JsonObject resp)
     {
         if (resp["result"] is not JsonObject result) return;
         if (result["content"] is not JsonArray contentArr || contentArr.Count == 0) return;
+
+        // Extract exact screen-pixel [x,y,w,h] rects for large boards/canvases and key buttons BEFORE stripping structuredContent
+        string exactRects = (toolName.Equals("look", StringComparison.OrdinalIgnoreCase) ||
+                             toolName.Equals("act", StringComparison.OrdinalIgnoreCase))
+            ? BuildExactRectsSummary(result["structuredContent"] as JsonObject)
+            : string.Empty;
 
         // Remove duplicate structuredContent on look/act when content[] already carries the text/image payload
         // so agy cli never spills oversized JSON responses to .system_generated/steps/.../output.txt.
@@ -1191,6 +1294,7 @@ public sealed class McpBridgeServer : IAsyncDisposable
         if (!toolName.Equals("act", StringComparison.OrdinalIgnoreCase) &&
             !toolName.Equals("look", StringComparison.OrdinalIgnoreCase)) return;
 
+        bool appendedRects = false;
         foreach (var item in contentArr)
         {
             if (item is not JsonObject cObj) continue;
@@ -1206,7 +1310,14 @@ public sealed class McpBridgeServer : IAsyncDisposable
 
             if (toolName.Equals("act", StringComparison.OrdinalIgnoreCase) && text.Length > 6000)
             {
-                cObj["text"] = text[..2600] + "\n... [compacted by DesktopPilot bridge] ...\n" + text[^2600..];
+                text = text[..2600] + "\n... [compacted by DesktopPilot bridge] ...\n" + text[^2600..];
+                cObj["text"] = text;
+            }
+
+            if (!appendedRects && !string.IsNullOrEmpty(exactRects) && !text.Contains("[EXACT_RECTS]", StringComparison.Ordinal))
+            {
+                cObj["text"] = text + exactRects;
+                appendedRects = true;
             }
         }
     }
@@ -1589,23 +1700,74 @@ public sealed class McpBridgeServer : IAsyncDisposable
         return (lastResp!, false);
     }
 
-    private (int OriginX, int OriginY) ResolveWindowOrigin(long hwnd)
+    private (int X, int Y, int W, int H)? ResolveWindowFrame(long hwnd)
     {
-        int ox = 0, oy = 0;
         lock (_stateLock)
         {
-            if (_lastElementBounds.TryGetValue($"hwnd:{hwnd}", out var wframe))
-            {
-                ox = Math.Max(0, wframe.X);
-                oy = Math.Max(0, wframe.Y);
-            }
+            if (_lastElementBounds.TryGetValue($"hwnd:{hwnd}", out var wframe) && wframe.W > 0 && wframe.H > 0)
+                return wframe;
         }
-        if (ox == 0 && oy == 0 && WindowRectResolver?.Invoke(hwnd) is { W: > 0, H: > 0 } wrect)
+        if (WindowRectResolver?.Invoke(hwnd) is { W: > 0, H: > 0 } wrect)
+            return wrect;
+        return null;
+    }
+
+    private (int OriginX, int OriginY) ResolveWindowOrigin(long hwnd)
+    {
+        if (ResolveWindowFrame(hwnd) is { } frame)
+            return (Math.Max(0, frame.X), Math.Max(0, frame.Y));
+        return (0, 0);
+    }
+
+    /// <summary>
+    /// Resolves a coordinate to true screen space without double-adding the window origin on non-maximized windows:
+    /// - If (rawX, rawY) already lies inside the window's screen rectangle, it is already screen-absolute.
+    /// - Only if (rawX, rawY) lies outside the window rect AND adding (originX, originY) places it inside, treat it as window-relative.
+    /// </summary>
+    public static (int ScreenX, int ScreenY) ResolvePointToScreen(int rawX, int rawY, (int X, int Y, int W, int H)? winRect)
+    {
+        if (winRect is not { W: > 0, H: > 0 } r)
+            return (rawX, rawY);
+
+        int ox = Math.Max(0, r.X);
+        int oy = Math.Max(0, r.Y);
+        if (ox == 0 && oy == 0)
+            return (rawX, rawY);
+
+        bool alreadyInside = rawX >= r.X && rawX <= r.X + r.W && rawY >= r.Y && rawY <= r.Y + r.H;
+        if (alreadyInside)
+            return (rawX, rawY);
+
+        int shiftedX = ox + rawX;
+        int shiftedY = oy + rawY;
+        bool shiftedInside = shiftedX >= r.X && shiftedX <= r.X + r.W && shiftedY >= r.Y && shiftedY <= r.Y + r.H;
+        return shiftedInside ? (shiftedX, shiftedY) : (rawX, rawY);
+    }
+
+    private void RecordClickedScreenPoints(IEnumerable<(int X, int Y)> points)
+    {
+        lock (_stateLock)
         {
-            ox = Math.Max(0, wrect.X);
-            oy = Math.Max(0, wrect.Y);
+            _lastClickedPoints.Clear();
+            foreach (var p in points.Take(4))
+                _lastClickedPoints.Add(p);
         }
-        return (ox, oy);
+    }
+
+    private void RecordCoordinateClicksFromActArgs(JsonObject? targs, long? hwnd)
+    {
+        if (targs?["steps"] is not JsonArray steps || steps.Count == 0) return;
+        var winRect = hwnd is long h && h > 0 ? ResolveWindowFrame(h) : null;
+        var pts = new List<(int X, int Y)>();
+        foreach (var item in steps)
+        {
+            if (item is not JsonObject st) continue;
+            var kind = st["kind"]?.GetValue<string?>()?.Trim().ToLowerInvariant() ?? "";
+            if (kind is "click" or "double_click" or "right_click" && TryExtractStepPoint(st, out int tx, out int ty))
+                pts.Add(ResolvePointToScreen(tx, ty, winRect));
+        }
+        if (pts.Count > 0)
+            RecordClickedScreenPoints(pts);
     }
 
     private bool TryBuildMouseBurstSteps(JsonObject targs, long hwnd, out List<MouseBurstStep> result)
@@ -1614,7 +1776,7 @@ public sealed class McpBridgeServer : IAsyncDisposable
         if (targs["steps"] is not JsonArray steps || steps.Count == 0)
             return false;
 
-        var (ox, oy) = ResolveWindowOrigin(hwnd);
+        var winRect = ResolveWindowFrame(hwnd);
 
         foreach (var item in steps)
         {
@@ -1632,7 +1794,8 @@ public sealed class McpBridgeServer : IAsyncDisposable
                     "right_click" => MouseBurstKind.RightClick,
                     _ => MouseBurstKind.Click
                 };
-                result.Add(new MouseBurstStep(kind, ox + tx, oy + ty));
+                var (sx, sy) = ResolvePointToScreen(tx, ty, winRect);
+                result.Add(new MouseBurstStep(kind, sx, sy));
             }
             else if (kindStr == "drag")
             {
@@ -1640,7 +1803,9 @@ public sealed class McpBridgeServer : IAsyncDisposable
                     !TryExtractJsonPoint(step["to"], out int tx, out int ty))
                     return false;
 
-                result.Add(new MouseBurstStep(MouseBurstKind.Drag, ox + fx, oy + fy, ox + tx, oy + ty));
+                var (sfx, sfy) = ResolvePointToScreen(fx, fy, winRect);
+                var (stx, sty) = ResolvePointToScreen(tx, ty, winRect);
+                result.Add(new MouseBurstStep(MouseBurstKind.Drag, sfx, sfy, stx, sty));
             }
             else if (kindStr == "scroll")
             {
@@ -1652,7 +1817,8 @@ public sealed class McpBridgeServer : IAsyncDisposable
                 if (scrollX == 0 && scrollY == 0)
                     scrollY = 5;
 
-                result.Add(new MouseBurstStep(MouseBurstKind.Scroll, ox + sx, oy + sy, ScrollX: scrollX, ScrollY: scrollY));
+                var (rsx, rsy) = ResolvePointToScreen(sx, sy, winRect);
+                result.Add(new MouseBurstStep(MouseBurstKind.Scroll, rsx, rsy, ScrollX: scrollX, ScrollY: scrollY));
             }
             else if (kindStr == "wait")
             {
@@ -1677,10 +1843,11 @@ public sealed class McpBridgeServer : IAsyncDisposable
                     5,
                     200);
                 var expectColor = step["expect_color"]?.GetValue<string?>() ?? step["expectColor"]?.GetValue<string?>();
+                var (swx, swy) = ResolvePointToScreen(wx, wy, winRect);
                 result.Add(new MouseBurstStep(
                     MouseBurstKind.WaitChange,
-                    ox + wx,
-                    oy + wy,
+                    swx,
+                    swy,
                     TimeoutMs: timeoutMs,
                     ColorDiffThreshold: diff,
                     ExpectColor: expectColor));
@@ -1785,6 +1952,8 @@ public sealed class McpBridgeServer : IAsyncDisposable
             ["pace_ms"] = paceMs
         });
 
+        byte[]? beforeThumb = FrameThumbnailCapturer?.Invoke(hwnd);
+
         var res = await _mouseBurstInjector!.SendBurstAsync(
             hwnd,
             steps,
@@ -1795,9 +1964,36 @@ public sealed class McpBridgeServer : IAsyncDisposable
 
         InvalidateElementCache();
 
+        var clickedInBurst = steps
+            .Take(Math.Max(0, res.ExecutedSteps))
+            .Where(s => s.Kind is MouseBurstKind.Click or MouseBurstKind.DoubleClick or MouseBurstKind.RightClick or MouseBurstKind.Drag)
+            .Select(s => (s.ScreenX, s.ScreenY))
+            .ToList();
+        if (clickedInBurst.Count > 0)
+            RecordClickedScreenPoints(clickedInBurst);
+
         bool failed = res.FailedStepIndex.HasValue;
         var thenMode = (targs["then"]?.GetValue<string?>() ?? "elements").Trim().ToLowerInvariant();
         int settleMs = Math.Clamp(targs["settle_ms"]?.GetValue<int?>() ?? 0, 0, 2500);
+
+        bool? screenChanged = null;
+        if (beforeThumb is { Length: FrameStuckDetector.FrameLength } && FrameThumbnailCapturer is not null && !res.AbortedByStop)
+        {
+            int checkWait = settleMs > 0 ? Math.Min(settleMs, 220) : 60;
+            await Task.Delay(checkWait, ct);
+            if (FrameThumbnailCapturer(hwnd) is { Length: FrameStuckDetector.FrameLength } afterThumb)
+                screenChanged = FrameStuckDetector.MeanAbsoluteDiff(beforeThumb, afterThumb) >= 0.4;
+        }
+
+        _audit.Log("mcp_mouse_burst_result", new JsonObject
+        {
+            ["hwnd"] = hwnd,
+            ["executedSteps"] = res.ExecutedSteps,
+            ["totalSteps"] = steps.Count,
+            ["failedStepIndex"] = res.FailedStepIndex,
+            ["reason"] = res.Reason,
+            ["screenChanged"] = screenChanged
+        });
 
         var summaryObj = new JsonObject
         {
@@ -1807,6 +2003,8 @@ public sealed class McpBridgeServer : IAsyncDisposable
             ["totalSteps"] = steps.Count,
             ["paceMs"] = paceMs
         };
+        if (screenChanged.HasValue)
+            summaryObj["screenChanged"] = screenChanged.Value;
         if (res.FailedStepIndex.HasValue)
             summaryObj["failedStepIndex"] = res.FailedStepIndex.Value;
         if (!string.IsNullOrWhiteSpace(res.Reason))
@@ -1822,8 +2020,9 @@ public sealed class McpBridgeServer : IAsyncDisposable
         bool shouldObserve = !res.AbortedByStop && (failed || !string.Equals(thenMode, "none", StringComparison.OrdinalIgnoreCase));
         if (shouldObserve)
         {
-            if (!failed && settleMs > 0)
-                await Task.Delay(settleMs, ct);
+            int remainingSettle = settleMs - (screenChanged.HasValue ? Math.Min(settleMs, 220) : 0);
+            if (!failed && remainingSettle > 0)
+                await Task.Delay(remainingSettle, ct);
 
             string lookShow = thenMode switch
             {
@@ -1847,10 +2046,16 @@ public sealed class McpBridgeServer : IAsyncDisposable
                 }, new JsonObject { ["internal_mouse_burst_obs"] = true }, ct);
 
                 CacheElementBounds(lookResp);
+                var exactRectsAfter = BuildExactRectsSummary(lookResp["result"]?["structuredContent"] as JsonObject);
                 var obsText = ExtractTextFromContent(lookResp);
                 if (!string.IsNullOrWhiteSpace(obsText))
                 {
-                    uiaAfter = obsText.Length > 2600 ? obsText[..2600] + "…" : obsText;
+                    uiaAfter = (obsText.Length > 2600 ? obsText[..2600] + "…" : obsText) + exactRectsAfter;
+                    summaryObj["uiaAfter"] = uiaAfter;
+                }
+                else if (!string.IsNullOrEmpty(exactRectsAfter))
+                {
+                    uiaAfter = exactRectsAfter.TrimStart();
                     summaryObj["uiaAfter"] = uiaAfter;
                 }
 
@@ -3127,6 +3332,26 @@ public sealed class McpBridgeServer : IAsyncDisposable
         return TextContentResp(idNode, $"Pilot cursor {action} -> ({x.Value}, {y.Value}){(label is not null ? $" [{label}]" : "")}.");
     }
 
+    private JsonObject HandleSpeak(JsonNode idNode, JsonObject? targs, SensitiveScope? sensitiveScope)
+    {
+        var text = (targs?["text"]?.GetValue<string?>() ?? "").Trim();
+        bool interrupt = targs?["interrupt"] is JsonValue iv && iv.TryGetValue<bool>(out var flag) && flag;
+        if (string.IsNullOrWhiteSpace(text))
+            return ErrorResp(idNode, -32602, "speak requires a non-empty 'text' string.");
+
+        if (sensitiveScope is not null)
+        {
+            _audit.Log("mcp_tool_call", new JsonObject { ["tool"] = "speak", ["length"] = text.Length, ["sensitive"] = true });
+        }
+        else
+        {
+            _audit.Log("mcp_tool_call", new JsonObject { ["tool"] = "speak", ["text"] = text, ["interrupt"] = interrupt });
+        }
+
+        SpeakRequested?.Invoke(text, interrupt);
+        return TextContentResp(idNode, "Speaking live in background (non-blocking). Continue your next action immediately.");
+    }
+
     private static int? TryGetInt(JsonNode? node)
     {
         if (node is not JsonValue val) return null;
@@ -3199,6 +3424,23 @@ public sealed class McpBridgeServer : IAsyncDisposable
                 ["color"] = new JsonObject { ["type"] = "string", ["description"] = "Cursor accent color name or hex (default cyan #38BDF8)." },
                 ["speed_ms"] = new JsonObject { ["type"] = "integer", ["description"] = "Glide animation duration in ms (80..1500, default 320)." },
                 ["duration_ms"] = new JsonObject { ["type"] = "integer", ["description"] = "Optional auto-hide delay in ms (0 = stay visible)." }
+            }
+        }
+    };
+
+    private static JsonObject BuildSpeakToolSchema() => new()
+    {
+        ["name"] = "speak",
+        ["description"] = "Speak a short natural sentence aloud to the user LIVE while a task is running (non-blocking, returns immediately so actions continue without waiting). Call this right at task start to acknowledge, and live alongside moves/milestones when the user asks you to explain as you go.",
+        ["inputSchema"] = new JsonObject
+        {
+            ["type"] = "object",
+            ["additionalProperties"] = false,
+            ["required"] = new JsonArray("text"),
+            ["properties"] = new JsonObject
+            {
+                ["text"] = new JsonObject { ["type"] = "string", ["description"] = "Short natural spoken sentence (Arabic or English, max 600 chars, no markdown/URLs)." },
+                ["interrupt"] = new JsonObject { ["type"] = "boolean", ["description"] = "If true, stops any currently playing speech and speaks this immediately (default false — queues smoothly)." }
             }
         }
     };

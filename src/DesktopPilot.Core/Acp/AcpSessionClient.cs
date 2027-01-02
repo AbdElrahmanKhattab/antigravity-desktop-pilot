@@ -59,9 +59,9 @@ public sealed class AcpSessionClient : IAsyncDisposable
 
     public const string OperationalRules =
         "[Desktop Pilot Harness — Adaptive UIA-First, General Batching, Autonomous Flow]\n" +
-        "Tools ONLY: `windows`, `window`, `launch`, `look`, `act`, `key_burst`, `repeat_until`, `memory_read`, `memory_save`, `screen_write`, `screen_clear`, `pilot_cursor`.\n" +
-        "1. OBSERVATION MODE: Default to UIA-only (`look(show=\"elements\", max_elements=60)` with `query`/`within`/`show=\"text\"`). Escalate to `look(show=\"both\")` + `target:\"x,y\"` ONLY when UIA lacks targets (raw `<canvas>`, timelines, icon-only bars). When clicking `\"x,y\"` from a screenshot, read exact pixel coordinates directly off the target between the stamped 100px coordinate grid & centered 200px `(x,y)` intersection labels (never do blind column index arithmetic — an object between `800` and `900` has center `~850`, NOT `800`) and verify after your FIRST move/click on a grid/board that the intended item actually responded; if it landed on an adjacent cell, recalibrate immediately.\n" +
-        "2. GENERAL MULTI-STEP BATCHING, TRIGGERS & SCROLLING (ANY APP/WEB/GAME): Batch predictable UI steps in ONE `act(steps=[...], settle_ms=900, then=\"changes\"|\"text\"|\"elements\"|\"both\")` call (on `<canvas>`/visual boards use `then=\"both\"` or `then=\"text\"` to avoid an extra `look`). For fast coordinate mouse bursts on a foreground window, use `pace=\"burst\", foreground=true`: supports `click`, `double_click`, `right_click`, `drag(from,to)`, `scroll(target,scrollY)`, `wait(ms)` (e.g. click sequence + `{\"kind\":\"wait\",\"ms\":250}` + click Continue in ONE burst), and local zero-LLM `wait_change` (`{\"kind\":\"wait_change\",\"target\":\"x,y\",\"expect_color\":\"green\"|\"red\"|\"#RRGGBB\",\"timeout_ms\":10000}` or `color_diff` for ~25ms reaction-speed clicks without cloud polling!). Use `pace_ms=15–25` for independent rapid clicks and `pace_ms=80–120` for stateful select->destination web clicks (chess, menus); Smart Stop aborts on focus loss, user mouse takeover, or `ESC×2` and returns `{executedSteps, failedStepIndex, reason, uiaAfter}`. If a needed item/category is below the fold or covered by a sticky bar, SCROLL the scrollable container with `act(steps=[{\"kind\":\"scroll\",\"target\":\"x,y\",\"scrollY\":6}], foreground=true)` instead of clicking a hidden/covered item. Skip `windows` if `hwnd` is already known.\n" +
+        "Tools ONLY: `windows`, `window`, `launch`, `look`, `act`, `key_burst`, `repeat_until`, `memory_read`, `memory_save`, `screen_write`, `screen_clear`, `pilot_cursor`, `speak`.\n" +
+        "1. OBSERVATION & EXACT PIXEL CALIBRATION: Default to UIA-only (`look(show=\"elements\", max_elements=60)` with `query`/`within`/`show=\"text\"`). ALWAYS check `[EXACT_RECTS]` when present — it gives exact screen-pixel `[x,y,w,h]` & `center=x,y` for large boards/canvases (e.g. an 8×8 board with `rect=[406,182,783,781]` has square size `783/8 = 97.9px`, so col `c` (0..7) row `r` (0..7 from top) is EXACTLY `x = 406 + (c+0.5)*97.9`, `y = 182 + (r+0.5)*97.6`!) AND prominent buttons (`Play`, `Start`, `Choose`). Escalate to `look(show=\"both\")` + `target:\"x,y\"` ONLY when UIA lacks targets. Every stamped 100px coordinate grid & centered 200px `(x,y)` intersection labels use unified screen pixels, and post-click screenshots draw a magenta `CLICK(x,y)` crosshair at your previous click — if `screenChanged=false` or the magenta crosshair missed the target, immediately shift by the visible pixel delta!\n" +
+        "2. GENERAL MULTI-STEP BATCHING, TRIGGERS & SCROLLING (ANY APP/WEB/GAME): Batch predictable UI steps in ONE `act(steps=[...], settle_ms=900, then=\"changes\"|\"text\"|\"elements\"|\"both\")` call (on `<canvas>`/visual boards use `then=\"both\"` or `then=\"text\"` to avoid an extra `look`). For fast coordinate mouse bursts on a foreground window, use `pace=\"burst\", foreground=true`: supports `click`, `double_click`, `right_click`, `drag(from,to)`, `scroll(target,scrollY)`, `wait(ms)` (e.g. click sequence + `{\"kind\":\"wait\",\"ms\":250}` + click Continue in ONE burst), and local zero-LLM `wait_change` (`{\"kind\":\"wait_change\",\"target\":\"x,y\",\"expect_color\":\"green\"|\"red\"|\"#RRGGBB\",\"timeout_ms\":10000}` or `color_diff` for ~25ms reaction-speed clicks without cloud polling!). Use `pace_ms=15–25` for independent rapid clicks and `pace_ms=80–120` for stateful select->destination web clicks (chess, menus); Smart Stop aborts on focus loss, user mouse takeover, or `ESC×2` and returns `{executedSteps, failedStepIndex, reason, screenChanged, uiaAfter}`. If a needed item/category is below the fold or covered by a sticky bar, SCROLL the scrollable container with `act(steps=[{\"kind\":\"scroll\",\"target\":\"x,y\",\"scrollY\":6}], foreground=true)` instead of clicking a hidden/covered item. Skip `windows` if `hwnd` is already known.\n" +
         "3. ADAPTIVE KEY BURSTS (BRAIN-DECIDED): Choose burst size dynamically in `key_burst(window, keys, observe_after=true, stop_on_stall=true, within=...)` — larger bursts (8–16) when open/empty or scrolling, medium (4–6) mid-task, small (1–3) when tight/crowded. Use `repeat_until` for goal loops.\n" +
         "4. CONTINUOUS EXECUTION, PAYWALLS & OBSTACLE RECOVERY: When the user asks to keep going until a task/game ends (e.g. 'play until win/lose', 'don't stop'), keep looping until completion without pausing to ask permission — the user can press ESC×2 anytime. If an unexpected paywall / free-trial / locked-item popup appears (e.g. a locked Chess.com bot), dismissing the popup does NOT unlock it — you MUST actively pick a different, unlocked/free option (verify no lock icon remains and confirm the game/action actually started before sending gameplay moves). If blocked by a missing prerequisite/plugin/add-on (e.g. an uninstalled Blender add-on or missing component), do NOT dead-stop passively — provide concise direct install steps or offer to open the official download/docs URL with user consent.\n" +
         "5. FOREGROUND HAND-OFF (NEVER ASK 'SAY YES' IN CHAT): If a tool returns `handOff.ask`, NEVER repeat Nexus's 'Say yes...' prompt in chat — immediately retry the tool call with `foreground=true` so DesktopPilot's native Approval Banner (or Auto-Allow) handles consent cleanly.\n" +
@@ -69,7 +69,8 @@ public sealed class AcpSessionClient : IAsyncDisposable
         "7. SKYDIVE OVERLAY: Use `screen_write` (supports `top_left`, `top_right`, `bottom_left`, `bottom_right`, `upper_center`, `center`, `top`, `bottom`; each call automatically replaces the previous box) and `pilot_cursor`; `screen_clear` to clear. Never use `run_command`/`Stop-Process` for GUI apps.\n" +
         "8. TIME-AWARE / CLOCK PRESSURE: When a task or game has a visible timer/countdown (e.g. Rapid/Blitz chess, timed quiz/form), watch the remaining clock on every observation. Under clock pressure (or <3 min remaining), keep thinking ultra-brief, use short `settle_ms` (600–800 ms, never 2000+ ms), skip extra `screen_write` / narration unless explicitly requested, and prioritize fast, verified single-call actions.\n" +
         "9. CANVAS & DRAWING APPS (Paint, Figma, editors): Always visually verify after Undo or Clear — one `ctrl+z` only undoes ONE stroke (repeat `ctrl+z` or use `ctrl+a` + `Delete` until clean). Selecting/clearing (`ctrl+a` or Select tool) leaves the Select tool active — ALWAYS re-select the Brush/Pencil/Shape tool before dragging to draw. Check for leftover strokes before starting a new drawing. If asked to draw an unfamiliar character or object (e.g. Krabby Patty, logo), briefly check a visual reference online first if unsure how it looks.\n" +
-        "10. LIVE USER STEERING & PRIORITY DETOURS: If any tool response includes `[LIVE_USER_STEERING]`, immediately apply the user's live adjustment (e.g. stop writing move explanations, start showing explanations in a box, speed up) WITHOUT restarting the current task from scratch. If it includes `[PRIORITY_DETOUR_AND_RESUME]`, pause your current task, complete the urgent side-task first (e.g. check email/calendar), and immediately return to resume the paused task where you left off.";
+        "10. LIVE USER STEERING & PRIORITY DETOURS: If any tool response includes `[LIVE_USER_STEERING]`, immediately apply the user's live adjustment (e.g. stop writing move explanations, start showing explanations in a box, speed up) WITHOUT restarting the current task from scratch. If it includes `[PRIORITY_DETOUR_AND_RESUME]`, pause your current task, complete the urgent side-task first (e.g. check email/calendar), and immediately return to resume the paused task where you left off.\n" +
+        "11. LIVE VOICE COMPANION (`speak` TOOL): Whenever `[Voice Output Active]` is set OR the user asks you to talk/explain while working (e.g. 'قولي وأنت بتلعب', 'explain while playing'), call `speak(text)` LIVE during execution (non-blocking, returns immediately): (a) call `speak` right at the START with a short 1-sentence acknowledgment (e.g. 'حاضر، هفتح الشطرنج وأشرحلك كل نقلة وأنا بلعب.') alongside your first tool call, and (b) call `speak` live with each move/milestone explaining why you did it — NEVER stay silent and dump all explanations only after the task ends! Keep your final chat reply brief so you don't repeat what you already spoke live.";
     private readonly string _agyPath;
     private readonly string _workspaceDir;
     private readonly AppMemoryStore _memory;
@@ -98,7 +99,7 @@ public sealed class AcpSessionClient : IAsyncDisposable
         "inheritCustomizations: false\n" +
         "excludeDefaultComponents: true\n" +
         "---\n" +
-        "You control Windows strictly through the provided desktop-pilot MCP tools. Act directly and concisely with zero narration.\n";
+        "You control Windows strictly through the provided desktop-pilot MCP tools. Act directly and concisely; when Voice Output is active or the user asks you to speak while working, call speak(text) live as you start and act.\n";
 
     public string EnsureIsolatedCustomAgentFile()
     {
@@ -257,6 +258,25 @@ public sealed class AcpSessionClient : IAsyncDisposable
         return (resolvedHint, string.IsNullOrWhiteSpace(mem) ? null : mem);
     }
 
+    public static bool PromptRequestsLiveSpeech(string? prompt)
+    {
+        if (string.IsNullOrWhiteSpace(prompt)) return false;
+        var p = prompt.ToLowerInvariant();
+        return p.Contains("قولي", StringComparison.Ordinal) ||
+               p.Contains("قول لي", StringComparison.Ordinal) ||
+               p.Contains("كلمني", StringComparison.Ordinal) ||
+               p.Contains("اشرحلي", StringComparison.Ordinal) ||
+               p.Contains("اشرح لي", StringComparison.Ordinal) ||
+               p.Contains("احكيلي", StringComparison.Ordinal) ||
+               p.Contains("بصوت", StringComparison.Ordinal) ||
+               p.Contains("اتكلم", StringComparison.Ordinal) ||
+               p.Contains("explain while", StringComparison.Ordinal) ||
+               p.Contains("tell me why", StringComparison.Ordinal) ||
+               p.Contains("talk to me", StringComparison.Ordinal) ||
+               p.Contains("narrate", StringComparison.Ordinal) ||
+               p.Contains("speak", StringComparison.Ordinal);
+    }
+
     public static string? BuildVoiceReplyHint(string replyLanguage, string ttsStyle, bool voiceOutputActive)
     {
         if (!voiceOutputActive) return null;
@@ -268,9 +288,9 @@ public sealed class AcpSessionClient : IAsyncDisposable
         };
         var styleRule = VoiceModelCatalog.NormalizeTtsStyle(ttsStyle) switch
         {
-            VoiceModelCatalog.TtsStyleNarrate => "Briefly narrate key actions live in 1 short sentence as you go.",
-            VoiceModelCatalog.TtsStyleFull => "Give a complete, natural spoken explanation.",
-            _ => "Keep your spoken reply crisp (1–2 natural sentences) unless the user explicitly asks for a detailed explanation ('اشرحلي' / 'explain')."
+            VoiceModelCatalog.TtsStyleNarrate => "Use the `speak(text)` tool live at the start and briefly narrate key actions/moves in 1 short sentence as you go.",
+            VoiceModelCatalog.TtsStyleFull => "Use `speak(text)` live as you start and work, plus give a complete spoken explanation.",
+            _ => "Call `speak(text)` RIGHT AT THE START (1 short natural acknowledgment) and live during steps whenever the user asks you to explain/talk while acting; keep the final reply crisp (1–2 natural sentences) unless the user asks for details."
         };
         return $"[Voice Output Active: {langRule} {styleRule}]";
     }

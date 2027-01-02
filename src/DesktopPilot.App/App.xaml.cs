@@ -306,6 +306,7 @@ public partial class App : System.Windows.Application
             _bridge.WindowProcessNameResolver = WindowFocusHelper.TryGetProcessNameByHwnd;
             _bridge.SensitiveImageCropper = SensitiveImageHelper.CropToScopeInRam;
             _bridge.VisionImageAnnotator = VisionGridStamper.StampCoordinateGrid;
+            _bridge.VisionImageAnnotatorWithContext = VisionGridStamper.StampCoordinateGrid;
             _bridge.ElementFromPointResolver = NativeUiaHelper.TryGetElementAtPoint;
             _bridge.FrameThumbnailCapturer = FrameThumbnailHelper.Capture16x16Grayscale;
             _bridge.SensitiveSessionPaused += reason => Dispatcher.BeginInvoke(async () =>
@@ -338,6 +339,16 @@ public partial class App : System.Windows.Application
             _bridge.ScreenWriteRequested += cmd => _overlay.ShowScreenMessage(cmd);
             _bridge.ScreenClearRequested += cmd => _overlay.ClearScreenMessage(cmd.IncludeCursor);
             _bridge.PilotCursorRequested += cmd => _overlay.MovePilotCursor(cmd);
+            _bridge.SpeakRequested += (text, interrupt) =>
+            {
+                if (_tts is null) return;
+                if (VoiceModelCatalog.NormalizeTtsActivationMode(_prefs.TtsActivationMode) == VoiceModelCatalog.TtsActivationMuted)
+                    return;
+                if (interrupt)
+                    _tts.InterruptImmediately();
+                _tts.EnqueueSentence(text, _prefs, _sensitiveState?.IsActive == true);
+                _hudFeed.AddAction("speak", text.Length > 70 ? text[..70] + "…" : text);
+            };
             _bridge.SessionAutoAllowChanged += enabled =>
             {
                 _pill.SetAutoAllowState(enabled);
@@ -1011,7 +1022,9 @@ public partial class App : System.Windows.Application
         _activeTurnRawGoal = prompt;
         _tts?.InterruptImmediately();
         _ttsSentenceBuffer.Reset();
-        _turnSpeakActive = VoiceOutputCoordinator.ShouldSpeakForTurn(_prefs, triggeredByVoice);
+        _turnSpeakActive = VoiceOutputCoordinator.ShouldSpeakForTurn(_prefs, triggeredByVoice) ||
+            (VoiceModelCatalog.NormalizeTtsActivationMode(_prefs.TtsActivationMode) != VoiceModelCatalog.TtsActivationMuted &&
+             AcpSessionClient.PromptRequestsLiveSpeech(prompt));
         CancelLiveSteeringFallbackTimer();
         var tcs = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         _activeTurnTask = tcs.Task;

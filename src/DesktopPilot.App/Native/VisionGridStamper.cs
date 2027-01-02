@@ -10,9 +10,10 @@ using DesktopPilot.Core.Audit;
 namespace DesktopPilot.App.Native;
 
 /// <summary>
-/// RAM-only WIC decoder (supports WebP, PNG, JPEG, BMP) and 1:1 pixel coordinate grid stamper
-/// for vision screenshots. Uses color-coded 200px cyan / 100px amber lines and CENTERED intersection
-/// badges so multimodal models read exact grid lines and never mistake a border label for a center.
+/// RAM-only WIC decoder (supports WebP, PNG, JPEG, BMP) and 1:1 screen-pixel coordinate grid stamper
+/// for vision screenshots. Uses color-coded 200px cyan / 100px amber lines, CENTERED intersection
+/// badges labeled in unified screen coordinates (originX+x, originY+y), and magenta crosshairs
+/// marking the exact pixels clicked on the previous step so models self-calibrate immediately.
 /// </summary>
 public static class VisionGridStamper
 {
@@ -73,13 +74,22 @@ public static class VisionGridStamper
         }
     }
 
+    public static (byte[] Bytes, string MimeType, int Width, int Height)? StampCoordinateGrid(byte[] imageBytes, string mimeType) =>
+        StampCoordinateGrid(imageBytes, mimeType, originX: 0, originY: 0, lastClickedScreenPoints: null);
+
     /// <summary>
-    /// Stamps a high-contrast 1:1 coordinate grid:
-    /// - Solid CYAN lines every 200 px with CENTERED (x,y) intersection pills
-    /// - Dashed AMBER lines at odd 100 px (100, 300, 500, 700, 900...) with centered midline markers
+    /// Stamps a high-contrast 1:1 unified screen-coordinate grid:
+    /// - Solid CYAN lines every 200 px with CENTERED (originX+x, originY+y) intersection pills
+    /// - Dashed AMBER lines at odd 100 px with centered midline markers
     /// - Bold 100 px edge rulers and 50 px edge ticks
+    /// - Optional MAGENTA crosshairs showing exact pixels clicked on the previous step
     /// </summary>
-    public static (byte[] Bytes, string MimeType, int Width, int Height)? StampCoordinateGrid(byte[] imageBytes, string mimeType)
+    public static (byte[] Bytes, string MimeType, int Width, int Height)? StampCoordinateGrid(
+        byte[] imageBytes,
+        string mimeType,
+        int originX,
+        int originY,
+        IReadOnlyList<(int X, int Y)>? lastClickedScreenPoints)
     {
         using var bmp = DecodeImageToBitmap(imageBytes);
         if (bmp is null) return null;
@@ -94,22 +104,21 @@ public static class VisionGridStamper
             g.SmoothingMode = SmoothingMode.AntiAlias;
             g.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
 
-            using var majorPen = new Pen(Color.FromArgb(145, 56, 189, 248), 1.2f);   // Antigravity sky cyan #38BDF8
-            using var minorPen = new Pen(Color.FromArgb(125, 245, 158, 11), 1.0f)    // High-contrast amber #F59E0B
+            using var majorPen = new Pen(Color.FromArgb(145, 56, 189, 248), 1.2f);
+            using var minorPen = new Pen(Color.FromArgb(125, 245, 158, 11), 1.0f)
             {
                 DashStyle = DashStyle.Dash,
                 DashPattern = [4f, 3f]
             };
             using var tickPen = new Pen(Color.FromArgb(175, 56, 189, 248), 1.3f);
             using var crossPen = new Pen(Color.FromArgb(235, 56, 189, 248), 1.6f);
-            using var edgeBg = new SolidBrush(Color.FromArgb(224, 9, 13, 22));        // #090D16
+            using var edgeBg = new SolidBrush(Color.FromArgb(224, 9, 13, 22));
             using var nodeBg = new SolidBrush(Color.FromArgb(195, 9, 13, 22));
-            using var cyanText = new SolidBrush(Color.FromArgb(255, 186, 230, 253));  // crisp light cyan
-            using var amberText = new SolidBrush(Color.FromArgb(255, 253, 230, 138)); // crisp light amber
+            using var cyanText = new SolidBrush(Color.FromArgb(255, 186, 230, 253));
+            using var amberText = new SolidBrush(Color.FromArgb(255, 253, 230, 138));
             using var edgeFont = new Font("Segoe UI", 11.5f, System.Drawing.FontStyle.Bold, GraphicsUnit.Pixel);
             using var nodeFont = new Font("Segoe UI", 9.5f, System.Drawing.FontStyle.Bold, GraphicsUnit.Pixel);
 
-            // 1. Vertical and horizontal grid lines every 100 px (200px cyan solid, odd-100px amber dashed)
             for (int x = MinorStepPx; x < w; x += MinorStepPx)
             {
                 bool isMajor = x % MajorStepPx == 0;
@@ -122,7 +131,6 @@ public static class VisionGridStamper
                 g.DrawLine(isMajor ? majorPen : minorPen, 0, y, w, y);
             }
 
-            // 2. 50 px edge ticks along all four borders
             for (int x = EdgeTickStepPx; x < w; x += EdgeTickStepPx)
             {
                 g.DrawLine(tickPen, x, 0, x, 8);
@@ -135,11 +143,10 @@ public static class VisionGridStamper
                 g.DrawLine(tickPen, w - 8, y, w, y);
             }
 
-            // 3. Edge ruler labels every 100 px (top, bottom, left, right), color-coded cyan vs amber
             for (int x = MinorStepPx; x < w - 20; x += MinorStepPx)
             {
                 bool isMajor = x % MajorStepPx == 0;
-                var label = x.ToString();
+                var label = (originX + x).ToString();
                 var sz = g.MeasureString(label, edgeFont);
                 float bw = sz.Width + 4f;
                 float bh = sz.Height;
@@ -156,7 +163,7 @@ public static class VisionGridStamper
             for (int y = MinorStepPx; y < h - 16; y += MinorStepPx)
             {
                 bool isMajor = y % MajorStepPx == 0;
-                var label = y.ToString();
+                var label = (originY + y).ToString();
                 var sz = g.MeasureString(label, edgeFont);
                 float bw = sz.Width + 4f;
                 float bh = sz.Height;
@@ -170,13 +177,11 @@ public static class VisionGridStamper
                 g.DrawString(label, edgeFont, brush, w - bw, by);
             }
 
-            // 4. CENTERED interior intersection pills every 200 px (centered right on the (x,y) crossing so
-            //    the label never drifts into the square to the right!)
             for (int x = MajorStepPx; x < w - 40; x += MajorStepPx)
             {
                 for (int y = MajorStepPx; y < h - 30; y += MajorStepPx)
                 {
-                    var label = $"{x},{y}";
+                    var label = $"{originX + x},{originY + y}";
                     var sz = g.MeasureString(label, nodeFont);
                     float bw = sz.Width + 2f;
                     float bh = sz.Height;
@@ -190,11 +195,10 @@ public static class VisionGridStamper
                 }
             }
 
-            // 5. Centered odd-100px amber markers along midline (y = 500 or nearest odd-100 midline)
             int midY = Math.Clamp(((h / 2) / MajorStepPx) * MajorStepPx + MinorStepPx, MinorStepPx, h - MinorStepPx);
             for (int x = MinorStepPx; x < w - 30; x += MajorStepPx)
             {
-                var label = $"{x},{midY}";
+                var label = $"{originX + x},{originY + midY}";
                 var sz = g.MeasureString(label, nodeFont);
                 float bw = sz.Width + 2f;
                 float bh = sz.Height;
@@ -202,6 +206,35 @@ public static class VisionGridStamper
                 float by = midY - bh / 2f;
                 g.FillRectangle(nodeBg, bx, by, bw, bh);
                 g.DrawString(label, nodeFont, amberText, bx + 1f, by);
+            }
+
+            // Stamp high-contrast MAGENTA target crosshairs for the previous click(s) so the model sees exact landing pixels
+            if (lastClickedScreenPoints is { Count: > 0 })
+            {
+                using var hitPen = new Pen(Color.FromArgb(245, 244, 63, 94), 2.4f);   // Rose/Magenta #F43F5E
+                using var hitBg = new SolidBrush(Color.FromArgb(230, 136, 19, 55));
+                using var hitText = new SolidBrush(Color.White);
+                int idx = 0;
+                foreach (var pt in lastClickedScreenPoints.Take(4))
+                {
+                    idx++;
+                    int lx = pt.X - originX;
+                    int ly = pt.Y - originY;
+                    if (lx < 4 || ly < 4 || lx >= w - 4 || ly >= h - 4) continue;
+
+                    g.DrawEllipse(hitPen, lx - 10, ly - 10, 20, 20);
+                    g.DrawLine(hitPen, lx - 16, ly, lx + 16, ly);
+                    g.DrawLine(hitPen, lx, ly - 16, lx, ly + 16);
+
+                    var tag = lastClickedScreenPoints.Count == 1
+                        ? $"CLICK({pt.X},{pt.Y})"
+                        : $"#{idx}({pt.X},{pt.Y})";
+                    var sz = g.MeasureString(tag, nodeFont);
+                    float tx = Math.Clamp(lx + 12f, 4f, w - sz.Width - 6f);
+                    float ty = Math.Clamp(ly - sz.Height - 10f, 4f, h - sz.Height - 4f);
+                    g.FillRectangle(hitBg, tx, ty, sz.Width + 4f, sz.Height);
+                    g.DrawString(tag, nodeFont, hitText, tx + 2f, ty);
+                }
             }
 
             using var outMs = new MemoryStream();
