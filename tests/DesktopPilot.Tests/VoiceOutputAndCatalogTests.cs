@@ -269,6 +269,7 @@ public sealed class VoiceOutputAndCatalogTests
             Assert.Equal(22050, PiperTtsProvider.ReadSampleRateFromConfig(compatPath));
 
             // Kokoro pinned SHA-256 runtime + model pack specs exist for 1-click install
+            Assert.Contains("v1.13.8", VoiceModelCatalog.KokoroWindowsRuntimeArtifact.FileName, StringComparison.OrdinalIgnoreCase);
             Assert.Equal(64, VoiceModelCatalog.KokoroWindowsRuntimeArtifact.ExpectedSha256.Length);
             Assert.Equal(64, VoiceModelCatalog.KokoroEnglishModelArtifact.ExpectedSha256.Length);
         }
@@ -276,6 +277,96 @@ public sealed class VoiceOutputAndCatalogTests
         {
             if (Directory.Exists(tempDir)) Directory.Delete(tempDir, true);
         }
+    }
+
+    [Fact]
+    public void KokoroTtsProvider_Rejects_And_Cleans_Incompatible_V2_Runtime_In_Favor_Of_V1_13_8()
+    {
+        var tempRoot = Path.Combine(Path.GetTempPath(), $"dp-kokoro-v2guard-{Guid.NewGuid():N}");
+        try
+        {
+            var v2Dir = Path.Combine(tempRoot, "tts", "kokoro", "runtime", "sherpa-onnx-v2.0.4-win-x64-shared", "bin");
+            var modelDir = Path.Combine(tempRoot, "tts", "kokoro", "model", "kokoro-int8-en-v0_19");
+            Directory.CreateDirectory(v2Dir);
+            Directory.CreateDirectory(modelDir);
+            File.WriteAllText(Path.Combine(v2Dir, "sherpa-onnx-offline-tts.exe"), "v2-stub");
+            File.WriteAllText(Path.Combine(modelDir, "model.int8.onnx"), "stub");
+            File.WriteAllText(Path.Combine(modelDir, "voices.bin"), "stub");
+            File.WriteAllText(Path.Combine(modelDir, "tokens.txt"), "stub");
+
+            var kokoro = new KokoroTtsProvider(tempRoot);
+            Assert.False(kokoro.IsAvailableForVoice("af_sarah"));
+            Assert.DoesNotContain("sherpa-onnx-v2.", kokoro.RuntimeExePath, StringComparison.OrdinalIgnoreCase);
+
+            var v1Dir = Path.Combine(tempRoot, "tts", "kokoro", "runtime", "sherpa-onnx-v1.13.8-win-x64-shared-MT-MinSizeRel", "bin");
+            Directory.CreateDirectory(v1Dir);
+            File.WriteAllText(Path.Combine(v1Dir, "sherpa-onnx-offline-tts.exe"), "v1-stub");
+
+            Assert.Contains("v1.13.8", kokoro.RuntimeExePath, StringComparison.OrdinalIgnoreCase);
+            Assert.True(kokoro.IsAvailableForVoice("af_sarah"));
+
+            KokoroTtsProvider.CleanIncompatibleV2Runtimes(tempRoot);
+            Assert.False(Directory.Exists(Path.Combine(tempRoot, "tts", "kokoro", "runtime", "sherpa-onnx-v2.0.4-win-x64-shared")));
+            Assert.True(File.Exists(Path.Combine(v1Dir, "sherpa-onnx-offline-tts.exe")));
+            Assert.True(kokoro.IsAvailableForVoice("af_sarah"));
+        }
+        finally
+        {
+            if (Directory.Exists(tempRoot)) Directory.Delete(tempRoot, true);
+        }
+    }
+
+    [Fact]
+    public async Task VoiceOutputCoordinator_Emits_SentenceSpoken_For_Selected_Engine_And_RuntimeFallback()
+    {
+        var kokoroOk = new FakeTtsProvider("kokoro", isOnline: false, availableVoices: ["af_sarah"]);
+        var winOk = new FakeTtsProvider("windows", isOnline: false, availableVoices: ["windows-en-default"]);
+        var player = new FakeAudioPlayer();
+        var spoken = new List<(string Provider, string Voice, bool FellBack)>();
+
+        using (var coord = new VoiceOutputCoordinator([kokoroOk, winOk], player))
+        {
+            coord.SentenceSpoken += (p, v, fb) => spoken.Add((p, v, fb));
+            var prefs = new UserPreferences
+            {
+                EnglishTtsProviderId = "kokoro",
+                EnglishVoiceId = "af_sarah"
+            };
+            coord.EnqueueSentence("Knight to f3 looks strong.", prefs, isSensitiveSessionActive: false);
+            for (int i = 0; i < 40 && spoken.Count == 0; i++)
+                await Task.Delay(25);
+        }
+
+        Assert.Single(spoken);
+        Assert.Equal(("kokoro", "af_sarah", false), spoken[0]);
+
+        // Runtime failure of primary provider must fall back to offline Windows provider and report fellBack=true
+        var kokoroFail = new FailingTtsProvider("kokoro", isOnline: false, availableVoices: ["af_sarah"]);
+        var spokenFallback = new List<(string Provider, string Voice, bool FellBack)>();
+        using (var coord2 = new VoiceOutputCoordinator([kokoroFail, winOk], new FakeAudioPlayer()))
+        {
+            coord2.SentenceSpoken += (p, v, fb) => spokenFallback.Add((p, v, fb));
+            var prefs = new UserPreferences
+            {
+                EnglishTtsProviderId = "kokoro",
+                EnglishVoiceId = "af_sarah"
+            };
+            coord2.EnqueueSentence("Fallback check.", prefs, isSensitiveSessionActive: false);
+            for (int i = 0; i < 40 && spokenFallback.Count == 0; i++)
+                await Task.Delay(25);
+        }
+
+        Assert.Single(spokenFallback);
+        Assert.Equal(("windows", "windows-en-default", true), spokenFallback[0]);
+    }
+
+    private sealed class FailingTtsProvider(string id, bool isOnline, string[] availableVoices) : IVoiceOutputProvider
+    {
+        public string ProviderId => id;
+        public bool IsOnline => isOnline;
+        public bool IsAvailableForVoice(string voiceId) => availableVoices.Contains(voiceId, StringComparer.OrdinalIgnoreCase);
+        public Task<TtsAudioPayload?> SynthesizeAsync(string text, string voiceId, double speechRate = 1.0, CancellationToken ct = default)
+            => Task.FromResult<TtsAudioPayload?>(null);
     }
 
     private sealed class FakeTtsProvider(string id, bool isOnline, string[] availableVoices) : IVoiceOutputProvider

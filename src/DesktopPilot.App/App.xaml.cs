@@ -221,6 +221,15 @@ public partial class App : System.Windows.Application
             else if (!_turnActive && _bridge?.IsStopped != true)
                 SyncHudState(HudOrbState.Idle, _sensitiveState?.IsActive == true ? "SENSITIVE STANDBY" : "STANDBY");
         };
+        _tts.SentenceSpoken += (providerId, voiceId, fellBack) =>
+        {
+            _audit?.Log("tts_spoken", new System.Text.Json.Nodes.JsonObject
+            {
+                ["provider"] = providerId,
+                ["voice"] = voiceId,
+                ["fellBack"] = fellBack
+            });
+        };
 
         _overlay = new OverlayWindow();
         _overlay.DoubleEscStopRequested += TriggerEmergencyStop;

@@ -25,6 +25,7 @@ public sealed class VoiceOutputCoordinator : IDisposable
     private volatile bool _isSpeaking;
 
     public event Action<bool>? SpeakingStateChanged;
+    public event Action<string, string, bool>? SentenceSpoken;
 
     public bool IsSpeaking => _isSpeaking;
 
@@ -170,17 +171,32 @@ public sealed class VoiceOutputCoordinator : IDisposable
                     continue;
 
                 SetSpeaking(true);
+                string spokenProvider = target.ProviderId;
+                string spokenVoice = target.VoiceId;
+                bool fellBack = target.FellBackOffline;
+
                 var payload = await provider.SynthesizeAsync(item.Text, target.VoiceId, item.Prefs.TtsSpeechRate, linked.Token);
                 if (payload is null)
                 {
                     // Graceful fallback if the primary provider failed at runtime (e.g. network drop or native TTS crash)
                     var fallbackTarget = ResolveFallbackExcluding(lang, target.ProviderId, item.IsSensitive);
                     if (fallbackTarget is not null && _providers.TryGetValue(fallbackTarget.ProviderId, out var fb))
+                    {
                         payload = await fb.SynthesizeAsync(item.Text, fallbackTarget.VoiceId, item.Prefs.TtsSpeechRate, linked.Token);
+                        if (payload is not null)
+                        {
+                            spokenProvider = fallbackTarget.ProviderId;
+                            spokenVoice = fallbackTarget.VoiceId;
+                            fellBack = true;
+                        }
+                    }
                 }
 
                 if (payload is not null && payload.Bytes.Length > 0 && item.Generation == Interlocked.Read(ref _generation))
+                {
+                    try { SentenceSpoken?.Invoke(spokenProvider, spokenVoice, fellBack); } catch { }
                     await _player.PlayAsync(payload, linked.Token);
+                }
             }
             catch (OperationCanceledException)
             {

@@ -40,7 +40,7 @@ Downloaded STT & TTS models are stored persistently under `%LOCALAPPDATA%\Antigr
 
 | Artifact | File (`models/tts/kokoro/...`) | Pinned SHA-256 |
 | :--- | :--- | :--- |
-| **sherpa-onnx Windows x64 Runtime (`v2.0.4`)** | `runtime/sherpa-onnx-v2.0.4-win-x64-shared-MT-MinSizeRel.tar.bz2` (~28.3 MB, on-demand) | `01850aed9278985d6aaced805a1da3eb4f01247bd33037b4bf1195c5bae0c6af` |
+| **sherpa-onnx Windows x64 Runtime (`v1.13.8`, espeak-ng)** | `runtime/sherpa-onnx-v1.13.8-win-x64-shared-MT-MinSizeRel.tar.bz2` (~20.5 MB, on-demand) | `5d39e1510923e88471276adebb5b40e3bd15fe09a20b79bed34f01af4a8e4b20` |
 | **Kokoro-82M English Model Pack (`int8 v0.19`)** | `model/kokoro-int8-en-v0_19.tar.bz2` (~98.5 MB, unlocks all 7 English speakers) | `c9f0dd393615805b0bab050c340834d5e684e732aec91c0e860cd30e982c08bd` |
 
 ## Bundled Offline Voice Previews & Licenses (`assets/voice-previews/`)
@@ -49,7 +49,7 @@ All **22 catalog voices** ship with compact offline `.mp3` preview clips (~943 K
 
 - **Edge Neural Voices (8 clips):** Synthesized via Microsoft Edge Read Aloud (`Sec-MS-GEC v2`) for instant offline preview; live replies synthesize on demand in RAM and auto-switch offline / mute during Sensitive Session.
 - **Piper Offline Voices (5 clips):** Official `rhasspy/piper-voices` HuggingFace `samples/speaker_0.mp3` speaker samples (MIT / CC-BY voice licenses).
-- **Kokoro-82M (`hexgrad/Kokoro-82M`, Apache-2.0, English Only — 7 clips):** Compact speaker timbre preview clips bundled offline; full offline synthesis runs via on-demand `sherpa-onnx` (`kokoro-int8-en-v0_19`, ~103 MB single download unlocking all English speakers).
+- **Kokoro-82M (`hexgrad/Kokoro-82M`, Apache-2.0, English Only — 7 clips):** Authentic speaker preview clips synthesized directly from local `Kokoro-82M int8 v0.19` via `sherpa-onnx v1.13.8`; full offline synthesis runs via on-demand `sherpa-onnx` (~119 MB combined runtime + model pack unlocking all 7 English speakers).
 - **Windows Built-in (2 clips):** Offline preview clips bundled for Setup Wizard + live Windows OneCore synthesis in the app (0 MB download).
 
 ## Setup

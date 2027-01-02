@@ -89,10 +89,10 @@ public static class VoiceModelCatalog
 
     public static ModelArtifactSpec KokoroWindowsRuntimeArtifact { get; } = new(
         Id: "kokoro-sherpa-onnx-win-x64-runtime",
-        FileName: "sherpa-onnx-v2.0.4-win-x64-shared-MT-MinSizeRel.tar.bz2",
-        DownloadUrl: "https://github.com/k2-fsa/sherpa-onnx/releases/download/v2.0.4/sherpa-onnx-v2.0.4-win-x64-shared-MT-MinSizeRel.tar.bz2",
-        ExpectedSha256: "01850aed9278985d6aaced805a1da3eb4f01247bd33037b4bf1195c5bae0c6af",
-        SizeBytes: 29_711_815,
+        FileName: "sherpa-onnx-v1.13.8-win-x64-shared-MT-MinSizeRel.tar.bz2",
+        DownloadUrl: "https://github.com/k2-fsa/sherpa-onnx/releases/download/v1.13.8/sherpa-onnx-v1.13.8-win-x64-shared-MT-MinSizeRel.tar.bz2",
+        ExpectedSha256: "5d39e1510923e88471276adebb5b40e3bd15fe09a20b79bed34f01af4a8e4b20",
+        SizeBytes: 21_480_254,
         RelativeSubDir: "tts\\kokoro\\runtime");
 
     public static ModelArtifactSpec KokoroEnglishModelArtifact { get; } = new(
@@ -199,7 +199,7 @@ public static class VoiceModelCatalog
             IsOnline: false,
             SupportsArabic: false,
             SupportsEnglish: true,
-            SizeHint: "~127 MB pack",
+            SizeHint: "~119 MB pack",
             ArabicDisabledTag: "English Only",
             Description: "Studio-quality offline English TTS — one download unlocks all Kokoro English voices."),
         new(

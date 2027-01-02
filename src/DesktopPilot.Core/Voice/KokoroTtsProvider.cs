@@ -53,17 +53,38 @@ public sealed class KokoroTtsProvider : IVoiceOutputProvider
         return SpeakerIds.TryGetValue(voiceId.Trim(), out speakerId);
     }
 
+    /// <summary>
+    /// Locates a compatible sherpa-onnx v1.x TTS executable (v2.0+ dropped espeak-ng --kokoro-data-dir support,
+    /// so any stale sherpa-onnx-v2.* subfolder is intentionally skipped).
+    /// </summary>
     public static string FindSherpaTtsExe(string modelsRoot)
     {
         var runtimeRoot = Path.Combine(modelsRoot, "tts", "kokoro", "runtime");
         if (Directory.Exists(runtimeRoot))
         {
             var found = Directory.EnumerateFiles(runtimeRoot, "sherpa-onnx-offline-tts.exe", SearchOption.AllDirectories)
+                .Where(p => !IsIncompatibleV2RuntimePath(p))
+                .OrderByDescending(p => p.Contains("v1.13.", StringComparison.OrdinalIgnoreCase))
                 .FirstOrDefault();
             if (!string.IsNullOrWhiteSpace(found))
                 return found;
         }
         return Path.Combine(runtimeRoot, "bin", "sherpa-onnx-offline-tts.exe");
+    }
+
+    public static bool IsIncompatibleV2RuntimePath(string path) =>
+        path.Contains("sherpa-onnx-v2.", StringComparison.OrdinalIgnoreCase);
+
+    public static void CleanIncompatibleV2Runtimes(string? modelsRoot = null)
+    {
+        var runtimeRoot = Path.Combine(
+            string.IsNullOrWhiteSpace(modelsRoot) ? VoiceModelCatalog.DefaultModelsRoot : modelsRoot,
+            "tts", "kokoro", "runtime");
+        if (!Directory.Exists(runtimeRoot)) return;
+        foreach (var dir in Directory.EnumerateDirectories(runtimeRoot, "sherpa-onnx-v2.*"))
+        {
+            try { Directory.Delete(dir, recursive: true); } catch { }
+        }
     }
 
     public bool IsAvailableForVoice(string voiceId)

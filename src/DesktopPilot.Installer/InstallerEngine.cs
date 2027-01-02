@@ -366,8 +366,16 @@ public static class InstallerEngine
         if (wantsKokoro)
         {
             var runtimeDir = Path.Combine(VoiceModelCatalog.GetTtsDirectory(), "kokoro", "runtime");
+            if (Directory.Exists(runtimeDir))
+            {
+                foreach (var oldV2 in Directory.EnumerateDirectories(runtimeDir, "sherpa-onnx-v2.*"))
+                {
+                    try { Directory.Delete(oldV2, recursive: true); } catch { }
+                }
+            }
             bool hasRt = Directory.Exists(runtimeDir) &&
-                Directory.EnumerateFiles(runtimeDir, "sherpa-onnx-offline-tts.exe", SearchOption.AllDirectories).Any();
+                Directory.EnumerateFiles(runtimeDir, "sherpa-onnx-offline-tts.exe", SearchOption.AllDirectories)
+                    .Any(p => !p.Contains("sherpa-onnx-v2.", StringComparison.OrdinalIgnoreCase));
             if (!hasRt)
             {
                 var rtArchive = Path.Combine(runtimeDir, VoiceModelCatalog.KokoroWindowsRuntimeArtifact.FileName);

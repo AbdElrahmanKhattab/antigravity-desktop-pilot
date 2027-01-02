@@ -388,13 +388,13 @@ public partial class SettingsWindow : Window
             var kokoro = new KokoroTtsProvider();
             bool ready = kokoro.IsAvailableForVoice(vid);
             btn.Visibility = Visibility.Visible;
-            btn.Content = ready ? "Installed ✓" : "Install (~127 MB)";
+            btn.Content = ready ? "Installed ✓" : "Install (~119 MB)";
             btn.IsEnabled = !_isDownloading && !ready;
             if (statusText is not null)
             {
                 statusText.Text = ready
                     ? $"✓ Offline Kokoro-82M pack ready ({vid})"
-                    : "⚠ Not downloaded yet — click Install (~127 MB) to unlock all Kokoro English voices (otherwise falls back to Windows Built-in).";
+                    : "⚠ Not downloaded yet (or outdated v2 runtime) — click Install (~119 MB) to unlock all Kokoro English voices.";
                 statusText.Foreground = BrushFrom(ready ? "#34D399" : "#F59E0B");
             }
         }
@@ -484,6 +484,7 @@ public partial class SettingsWindow : Window
         await RunTrackedDownloadAsync(async (progress, ct) =>
         {
             var kokoro = new KokoroTtsProvider();
+            KokoroTtsProvider.CleanIncompatibleV2Runtimes();
             var runtimeDir = Path.Combine(VoiceModelCatalog.GetTtsDirectory(), "kokoro", "runtime");
             if (!File.Exists(kokoro.RuntimeExePath))
             {
@@ -598,7 +599,13 @@ public partial class SettingsWindow : Window
         _previewCts = cts;
         _activePreviewBtn = triggerBtn;
         triggerBtn.Content = "■ Stop";
-        ShowPreviewFeedback($"Playing {voiceId}…");
+        bool preferLiveInstalledOffline =
+            (string.Equals(providerId, VoiceModelCatalog.TtsProviderPiper, StringComparison.OrdinalIgnoreCase) && new PiperTtsProvider().IsAvailableForVoice(voiceId)) ||
+            (string.Equals(providerId, VoiceModelCatalog.TtsProviderKokoro, StringComparison.OrdinalIgnoreCase) && new KokoroTtsProvider().IsAvailableForVoice(voiceId));
+
+        ShowPreviewFeedback(preferLiveInstalledOffline
+            ? $"Synthesizing live with installed {providerId} ({voiceId})…"
+            : $"Playing {voiceId}…");
 
         try
         {
@@ -610,10 +617,11 @@ public partial class SettingsWindow : Window
                 liveSynthesizeAndPlay: _tts is not null
                     ? (pid, vid, rate, txt, ct) => _tts.PreviewVoiceAsync(pid, vid, rate, txt, ct)
                     : null,
+                preferLiveSynthesis: preferLiveInstalledOffline,
                 ct: cts.Token);
 
             ShowPreviewFeedback(res.Played
-                ? $"✓ Played {voiceId} ({FormatPreviewSource(res.Source)})."
+                ? $"✓ Played {providerId}/{voiceId} ({FormatPreviewSource(res.Source)})."
                 : (res.Message ?? "Preview clip unavailable."));
         }
         catch (OperationCanceledException)
