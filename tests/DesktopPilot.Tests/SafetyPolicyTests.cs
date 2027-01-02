@@ -24,15 +24,15 @@ public sealed class SafetyPolicyTests
     [Fact]
     public void PilotMcpToolTitle_Uses_SingleSourceOfTruth_And_Rejects_Blocked_Or_NonPilot()
     {
-        var expected12 = new[]
+        var expected13 = new[]
         {
             "windows", "window", "look", "act", "launch",
             "memory_read", "memory_save", "key_burst", "repeat_until",
-            "screen_write", "screen_clear", "pilot_cursor"
+            "screen_write", "screen_clear", "pilot_cursor", "speak"
         };
 
-        Assert.Equal(expected12.Length, SafetyPolicy.DefaultAllowedToolNames.Count);
-        foreach (var tool in expected12)
+        Assert.Equal(expected13.Length, SafetyPolicy.DefaultAllowedToolNames.Count);
+        foreach (var tool in expected13)
         {
             Assert.Contains(tool, SafetyPolicy.DefaultAllowedToolNames);
             Assert.True(SafetyPolicy.IsPilotMcpToolTitle($"{SafetyPolicy.McpToolTitlePrefix}{tool}"));

@@ -65,6 +65,8 @@ public sealed class Win32RamAudioPlayer : IAudioPlayer
             }
 
             if (pcm.Length == 0 || ct.IsCancellationRequested) return;
+            pcm = AudioPcmHelper.TrimSilencePcm16(pcm, sampleRate, channels, bits);
+            if (pcm.Length == 0 || ct.IsCancellationRequested) return;
             PlayPcmBlocking(pcm, sampleRate, channels, bits, ct);
         }, ct);
     }
@@ -204,7 +206,7 @@ public sealed class Win32RamAudioPlayer : IAudioPlayer
         return false;
     }
 
-    private static bool TryDecodeMp3InRam(byte[] mp3Bytes, out byte[] pcm, out int sampleRate, out int channels, out int bits)
+    public static bool TryDecodeMp3InRam(byte[] mp3Bytes, out byte[] pcm, out int sampleRate, out int channels, out int bits)
     {
         pcm = Array.Empty<byte>();
         sampleRate = 24000;
@@ -418,6 +420,14 @@ public sealed class Win32RamAudioPlayer : IAudioPlayer
         int SetUINT64([In] ref Guid guidKey, ulong unValue);
         int SetDouble([In] ref Guid guidKey, double fValue);
         int SetGUID([In] ref Guid guidKey, [In] ref Guid guidValue);
+        int SetString([In] ref Guid guidKey, [MarshalAs(UnmanagedType.LPWStr)] string wszValue);
+        int SetBlob([In] ref Guid guidKey, byte[] pBuf, uint cbBufSize);
+        int SetUnknown([In] ref Guid guidKey, [MarshalAs(UnmanagedType.IUnknown)] object pUnknown);
+        int LockStore();
+        int UnlockStore();
+        int GetCount(out uint pcItems);
+        int GetItemByIndex(uint unIndex, out Guid pguidKey, IntPtr pValue);
+        int CopyAllItems(IMFAttributes pDest);
     }
 
     [ComImport, Guid("44ae0fa8-ea31-4109-8d2e-4cae4997c555"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
@@ -445,6 +455,14 @@ public sealed class Win32RamAudioPlayer : IAudioPlayer
         new int SetUINT64([In] ref Guid guidKey, ulong unValue);
         new int SetDouble([In] ref Guid guidKey, double fValue);
         new int SetGUID([In] ref Guid guidKey, [In] ref Guid guidValue);
+        new int SetString([In] ref Guid guidKey, [MarshalAs(UnmanagedType.LPWStr)] string wszValue);
+        new int SetBlob([In] ref Guid guidKey, byte[] pBuf, uint cbBufSize);
+        new int SetUnknown([In] ref Guid guidKey, [MarshalAs(UnmanagedType.IUnknown)] object pUnknown);
+        new int LockStore();
+        new int UnlockStore();
+        new int GetCount(out uint pcItems);
+        new int GetItemByIndex(uint unIndex, out Guid pguidKey, IntPtr pValue);
+        new int CopyAllItems(IMFAttributes pDest);
     }
 
     [ComImport, Guid("045fa593-8799-42b8-bc8d-8968c6453507"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
@@ -482,6 +500,14 @@ public sealed class Win32RamAudioPlayer : IAudioPlayer
         new int SetUINT64([In] ref Guid guidKey, ulong unValue);
         new int SetDouble([In] ref Guid guidKey, double fValue);
         new int SetGUID([In] ref Guid guidKey, [In] ref Guid guidValue);
+        new int SetString([In] ref Guid guidKey, [MarshalAs(UnmanagedType.LPWStr)] string wszValue);
+        new int SetBlob([In] ref Guid guidKey, byte[] pBuf, uint cbBufSize);
+        new int SetUnknown([In] ref Guid guidKey, [MarshalAs(UnmanagedType.IUnknown)] object pUnknown);
+        new int LockStore();
+        new int UnlockStore();
+        new int GetCount(out uint pcItems);
+        new int GetItemByIndex(uint unIndex, out Guid pguidKey, IntPtr pValue);
+        new int CopyAllItems(IMFAttributes pDest);
         int GetSampleFlags(out uint pdwSampleFlags);
         int SetSampleFlags(uint dwSampleFlags);
         int GetSampleTime(out long phnsSampleTime);

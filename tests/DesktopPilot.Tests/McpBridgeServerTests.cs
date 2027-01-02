@@ -147,7 +147,7 @@ public sealed class McpBridgeServerTests : IAsyncLifetime
 
         var toolsArr = listResp!["result"]!["tools"]!.AsArray();
         var tools = toolsArr.Select(t => t!["name"]!.GetValue<string>()).ToList();
-        Assert.Equal(["windows", "window", "look", "act", "launch", "memory_read", "memory_save", "key_burst", "repeat_until", "screen_write", "screen_clear", "pilot_cursor"], tools);
+        Assert.Equal(["windows", "window", "look", "act", "launch", "memory_read", "memory_save", "key_burst", "repeat_until", "screen_write", "screen_clear", "pilot_cursor", "speak"], tools);
         Assert.Null(toolsArr[0]!["outputSchema"]);
 
         var blocked = await _server.ProcessJsonRpcAsync(new JsonObject

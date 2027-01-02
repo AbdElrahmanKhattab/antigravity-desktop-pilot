@@ -19,14 +19,12 @@ public sealed record InstallOptions(
     bool EnableAutoUpdateCheck = true,
     bool StartWithWindows = false,
     string SelectedSttModelId = VoiceModelCatalog.DefaultSttModelId,
-    string SttLanguageMode = VoiceModelCatalog.SttModeMixed,
+    string SttLanguageMode = VoiceModelCatalog.SttModeEnglish,
     string TtsActivationMode = VoiceModelCatalog.TtsActivationVoiceOnly,
-    string ArabicTtsProviderId = VoiceModelCatalog.DefaultArabicTtsProviderId,
-    string ArabicVoiceId = VoiceModelCatalog.DefaultArabicVoiceId,
     string EnglishTtsProviderId = VoiceModelCatalog.DefaultEnglishTtsProviderId,
     string EnglishVoiceId = VoiceModelCatalog.DefaultEnglishVoiceId,
     double TtsSpeechRate = 1.0,
-    string TtsReplyLanguage = VoiceModelCatalog.TtsReplyMatch,
+    string TtsReplyLanguage = VoiceModelCatalog.TtsReplyEnglish,
     string TtsStyle = VoiceModelCatalog.TtsStyleConcise);
 
 public sealed record InstallProgress(double Percent, string Status, string Detail);
@@ -96,19 +94,9 @@ public static class InstallerEngine
             ? (VoiceModelCatalog.FindSttTier(options.SelectedSttModelId)?.Id ?? VoiceModelCatalog.DefaultSttModelId)
             : VoiceModelCatalog.NoneSttModelId;
 
-        var arProvider = VoiceModelCatalog.IsProviderSelectableForLanguage(options.ArabicTtsProviderId, "ar")
-            ? options.ArabicTtsProviderId
-            : VoiceModelCatalog.DefaultArabicTtsProviderId;
-        var arVoice = VoiceModelCatalog.FindTtsVoice(arProvider, options.ArabicVoiceId)?.VoiceId
-            ?? VoiceModelCatalog.GetVoicesForLanguage(arProvider, "ar").FirstOrDefault()?.VoiceId
-            ?? VoiceModelCatalog.DefaultArabicVoiceId;
-
-        var enProvider = VoiceModelCatalog.IsProviderSelectableForLanguage(options.EnglishTtsProviderId, "en")
-            ? options.EnglishTtsProviderId
-            : VoiceModelCatalog.DefaultEnglishTtsProviderId;
-        var enVoice = VoiceModelCatalog.FindTtsVoice(enProvider, options.EnglishVoiceId)?.VoiceId
-            ?? VoiceModelCatalog.GetVoicesForLanguage(enProvider, "en").FirstOrDefault()?.VoiceId
-            ?? VoiceModelCatalog.DefaultEnglishVoiceId;
+        var (enProvider, enVoice) = VoiceModelCatalog.NormalizeEnglishTtsSelection(
+            options.EnglishTtsProviderId,
+            options.EnglishVoiceId);
 
         MergeSettingsJson(root =>
         {
@@ -116,13 +104,13 @@ public static class InstallerEngine
             root["SelectedSttModelId"] = effectiveSttId;
             root["SttLanguageMode"] = VoiceModelCatalog.NormalizeSttLanguageMode(options.SttLanguageMode);
             root["TtsActivationMode"] = VoiceModelCatalog.NormalizeTtsActivationMode(options.TtsActivationMode);
-            root["ArabicTtsProviderId"] = arProvider;
-            root["ArabicVoiceId"] = arVoice;
             root["EnglishTtsProviderId"] = enProvider;
             root["EnglishVoiceId"] = enVoice;
             root["TtsSpeechRate"] = VoiceModelCatalog.ClampSpeechRate(options.TtsSpeechRate);
-            root["TtsReplyLanguage"] = VoiceModelCatalog.NormalizeTtsReplyLanguage(options.TtsReplyLanguage);
+            root["TtsReplyLanguage"] = VoiceModelCatalog.TtsReplyEnglish;
             root["TtsStyle"] = VoiceModelCatalog.NormalizeTtsStyle(options.TtsStyle);
+            root.Remove("ArabicTtsProviderId");
+            root.Remove("ArabicVoiceId");
         }, settingsPath);
     }
 
@@ -313,22 +301,10 @@ public static class InstallerEngine
         IProgress<InstallProgress> progress,
         CancellationToken ct)
     {
-        var piperVoices = new List<TtsVoiceDescriptor>();
-        if (string.Equals(options.ArabicTtsProviderId, VoiceModelCatalog.TtsProviderPiper, StringComparison.OrdinalIgnoreCase) &&
-            VoiceModelCatalog.FindTtsVoice(VoiceModelCatalog.TtsProviderPiper, options.ArabicVoiceId) is { } arV)
+        if (!string.Equals(options.EnglishTtsProviderId, VoiceModelCatalog.TtsProviderPiper, StringComparison.OrdinalIgnoreCase) ||
+            VoiceModelCatalog.FindTtsVoice(VoiceModelCatalog.TtsProviderPiper, options.EnglishVoiceId) is not { } enVoice)
         {
-            piperVoices.Add(arV);
-        }
-        if (string.Equals(options.EnglishTtsProviderId, VoiceModelCatalog.TtsProviderPiper, StringComparison.OrdinalIgnoreCase) &&
-            VoiceModelCatalog.FindTtsVoice(VoiceModelCatalog.TtsProviderPiper, options.EnglishVoiceId) is { } enV &&
-            !piperVoices.Any(v => v.VoiceId == enV.VoiceId))
-        {
-            piperVoices.Add(enV);
-        }
-
-        if (piperVoices.Count == 0)
-        {
-            progress.Report(new InstallProgress(92, "Voice output configured.", "Selected TTS voices ready."));
+            progress.Report(new InstallProgress(92, "Voice output configured.", "Selected English voice ready."));
             return;
         }
 
@@ -338,24 +314,18 @@ public static class InstallerEngine
         {
             var zipDest = Path.Combine(runtimeDir, VoiceModelCatalog.PiperWindowsRuntimeArtifact.FileName);
             var rtProgress = new Progress<ModelDownloadProgress>(p =>
-                progress.Report(new InstallProgress(82.0 + (4.0 * p.Percent / 100.0), p.Status, p.Detail)));
+                progress.Report(new InstallProgress(82.0 + (3.5 * p.Percent / 100.0), p.Status, p.Detail)));
             await downloader.DownloadAndVerifyAsync(VoiceModelCatalog.PiperWindowsRuntimeArtifact, zipDest, rtProgress, maxRetries: 2, ct: ct);
             ZipFile.ExtractToDirectory(zipDest, runtimeDir, overwriteFiles: true);
             try { File.Delete(zipDest); } catch { }
         }
 
-        double perVoiceSpan = 6.0 / piperVoices.Count;
-        for (int i = 0; i < piperVoices.Count; i++)
+        foreach (var art in enVoice.Artifacts)
         {
-            var voice = piperVoices[i];
-            double basePct = 86.0 + (i * perVoiceSpan);
-            foreach (var art in voice.Artifacts)
-            {
-                var dest = Path.Combine(VoiceModelCatalog.DefaultModelsRoot, art.RelativeSubDir, art.FileName);
-                var vp = new Progress<ModelDownloadProgress>(p =>
-                    progress.Report(new InstallProgress(basePct + (perVoiceSpan * p.Percent / 100.0), p.Status, p.Detail)));
-                await downloader.DownloadAndVerifyAsync(art, dest, vp, maxRetries: 2, ct: ct);
-            }
+            var dest = Path.Combine(VoiceModelCatalog.DefaultModelsRoot, art.RelativeSubDir, art.FileName);
+            var vp = new Progress<ModelDownloadProgress>(p =>
+                progress.Report(new InstallProgress(85.5 + (6.5 * p.Percent / 100.0), p.Status, p.Detail)));
+            await downloader.DownloadAndVerifyAsync(art, dest, vp, maxRetries: 2, ct: ct);
         }
     }
 

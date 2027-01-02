@@ -36,24 +36,27 @@ public sealed class VoiceCatalogAndSttTests
     }
 
     [Fact]
-    public void TtsCatalog_Enforces_Kokoro_EnglishOnly_And_Has_Valid_Piper_Checksums()
+    public void TtsCatalog_Is_Fast_EnglishOnly_With_ChristopherNeural_And_Valid_Piper_Checksums()
     {
-        Assert.True(VoiceModelCatalog.IsProviderSelectableForLanguage("edge", "ar"));
+        Assert.Equal(3, VoiceModelCatalog.TtsProviders.Count);
         Assert.True(VoiceModelCatalog.IsProviderSelectableForLanguage("edge", "en"));
-        Assert.True(VoiceModelCatalog.IsProviderSelectableForLanguage("piper", "ar"));
         Assert.True(VoiceModelCatalog.IsProviderSelectableForLanguage("piper", "en"));
-        Assert.True(VoiceModelCatalog.IsProviderSelectableForLanguage("windows", "ar"));
         Assert.True(VoiceModelCatalog.IsProviderSelectableForLanguage("windows", "en"));
+        Assert.False(VoiceModelCatalog.IsProviderSelectableForLanguage("edge", "ar"));
+        Assert.False(VoiceModelCatalog.IsProviderSelectableForLanguage("piper", "ar"));
+        Assert.Null(VoiceModelCatalog.FindTtsProvider("kokoro"));
 
-        // Kokoro-82M is strictly English Only
-        Assert.False(VoiceModelCatalog.IsProviderSelectableForLanguage("kokoro", "ar"));
-        Assert.True(VoiceModelCatalog.IsProviderSelectableForLanguage("kokoro", "en"));
-        Assert.Equal("English Only", VoiceModelCatalog.FindTtsProvider("kokoro")!.ArabicDisabledTag);
-        Assert.Empty(VoiceModelCatalog.GetVoicesForLanguage("kokoro", "ar"));
-        Assert.NotEmpty(VoiceModelCatalog.GetVoicesForLanguage("kokoro", "en"));
+        // Ultron-style en-US-ChristopherNeural is included
+        Assert.NotNull(VoiceModelCatalog.FindTtsVoice("edge", "en-US-ChristopherNeural"));
+        Assert.All(VoiceModelCatalog.TtsVoices, v => Assert.Equal("en", v.LanguageCode));
+
+        // Legacy kokoro config gracefully migrates to default fast Edge English voice
+        var (migratedProv, migratedVoice) = VoiceModelCatalog.NormalizeEnglishTtsSelection("kokoro", "af_sarah");
+        Assert.Equal("edge", migratedProv);
+        Assert.Equal(VoiceModelCatalog.DefaultEnglishVoiceId, migratedVoice);
 
         var piperVoices = VoiceModelCatalog.TtsVoices.Where(v => v.ProviderId == "piper").ToList();
-        Assert.Contains(piperVoices, v => v.VoiceId == "ar_JO-kareem-medium" && v.LanguageCode == "ar");
+        Assert.Contains(piperVoices, v => v.VoiceId == "en_US-lessac-medium" && v.LanguageCode == "en");
         foreach (var v in piperVoices)
         {
             Assert.Equal(2, v.Artifacts.Count);
@@ -259,10 +262,8 @@ public sealed class VoiceCatalogAndSttTests
                 SelectedSttModelId = "large-v3-turbo-q5_0",
                 SttLanguageMode = "AR",
                 TtsActivationMode = "always",
-                ArabicTtsProviderId = "piper",
-                ArabicVoiceId = "ar_JO-kareem-medium",
-                EnglishTtsProviderId = "kokoro",
-                EnglishVoiceId = "af_heart",
+                EnglishTtsProviderId = "piper",
+                EnglishVoiceId = "en_US-lessac-medium",
                 TtsSpeechRate = 2.5, // out of range -> clamped to 1.3
                 TtsReplyLanguage = "en",
                 TtsStyle = "narrate",
@@ -275,10 +276,8 @@ public sealed class VoiceCatalogAndSttTests
             Assert.Equal("large-v3-turbo-q5_0", loaded.SelectedSttModelId);
             Assert.Equal("ar", loaded.SttLanguageMode);
             Assert.Equal("always", loaded.TtsActivationMode);
-            Assert.Equal("piper", loaded.ArabicTtsProviderId);
-            Assert.Equal("ar_JO-kareem-medium", loaded.ArabicVoiceId);
-            Assert.Equal("kokoro", loaded.EnglishTtsProviderId);
-            Assert.Equal("af_heart", loaded.EnglishVoiceId);
+            Assert.Equal("piper", loaded.EnglishTtsProviderId);
+            Assert.Equal("en_US-lessac-medium", loaded.EnglishVoiceId);
             Assert.Equal(1.3, loaded.TtsSpeechRate);
             Assert.Equal("en", loaded.TtsReplyLanguage);
             Assert.Equal("narrate", loaded.TtsStyle);

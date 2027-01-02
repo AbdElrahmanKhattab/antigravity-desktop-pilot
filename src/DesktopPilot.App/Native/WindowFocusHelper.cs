@@ -66,6 +66,15 @@ public static class WindowFocusHelper
     private static extern int DwmGetWindowAttribute(IntPtr hwnd, int dwAttribute, out int pvAttribute, int cbAttribute);
 
     [DllImport("user32.dll")]
+    private static extern IntPtr GetForegroundWindow();
+
+    [DllImport("user32.dll")]
+    private static extern bool AttachThreadInput(uint idAttach, uint idAttachTo, bool fAttach);
+
+    [DllImport("kernel32.dll")]
+    private static extern uint GetCurrentThreadId();
+
+    [DllImport("user32.dll")]
     private static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
 
     [DllImport("user32.dll")]
@@ -95,7 +104,28 @@ public static class WindowFocusHelper
             ShowWindow(hwnd, SW_RESTORE);
 
         BringWindowToTop(hwnd);
-        SetForegroundWindow(hwnd);
+        if (SetForegroundWindow(hwnd) && GetForegroundWindow() == hwnd)
+            return;
+
+        // Fallback when Windows foreground lock rejects direct SetForegroundWindow from a background thread
+        var fg = GetForegroundWindow();
+        if (fg == IntPtr.Zero || fg == hwnd) return;
+        uint curTid = GetCurrentThreadId();
+        uint fgTid = GetWindowThreadProcessId(fg, out _);
+        uint targetTid = GetWindowThreadProcessId(hwnd, out _);
+
+        bool attachedFg = fgTid != 0 && fgTid != curTid && AttachThreadInput(curTid, fgTid, true);
+        bool attachedTarget = targetTid != 0 && targetTid != curTid && targetTid != fgTid && AttachThreadInput(curTid, targetTid, true);
+        try
+        {
+            BringWindowToTop(hwnd);
+            SetForegroundWindow(hwnd);
+        }
+        finally
+        {
+            if (attachedTarget) AttachThreadInput(curTid, targetTid, false);
+            if (attachedFg) AttachThreadInput(curTid, fgTid, false);
+        }
     }
 
     public static string? TryGetProcessNameByHwnd(long hwndValue)

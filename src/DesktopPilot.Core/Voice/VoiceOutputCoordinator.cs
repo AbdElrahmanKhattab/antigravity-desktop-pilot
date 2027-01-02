@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Threading.Channels;
 using DesktopPilot.Core.Settings;
 
 namespace DesktopPilot.Core.Voice;
@@ -6,25 +7,59 @@ namespace DesktopPilot.Core.Voice;
 public sealed record ResolvedTtsTarget(string ProviderId, string VoiceId, bool FellBackOffline);
 
 /// <summary>
-/// Mix-and-match TTS coordinator supporting independent Arabic & English providers/voices,
-/// sentence-level streaming queue, RAM-only playback, immediate interruption,
-/// and strict Sensitive Session online-TTS blocking (offline fallback or mute).
+/// Fast English-only TTS coordinator modeled on OpenUltron's 2-stage lookahead Mouth architecture:
+/// - Stage 1 (SynthWorkerLoop): pre-synthesizes sentence N+1 in RAM while Stage 2 plays sentence N (zero gap).
+/// - Stage 2 (PlayWorkerLoop): plays ready RAM audio and triggers Start-Sync as soon as playback begins.
+/// - Latest-Wins Live Narration: newer live `speak()` calls automatically drop stale queued narration so voice never lags actions.
+/// - Strict Sensitive Session Guard: online providers (Edge Neural) are NEVER called while Sensitive Session is active.
 /// </summary>
 public sealed class VoiceOutputCoordinator : IDisposable
 {
+    public const int DefaultLiveStartSyncTimeoutMs = 700;
+
+    private sealed record PendingSpeechItem(
+        string Text,
+        UserPreferences Prefs,
+        bool IsSensitive,
+        long Generation,
+        bool IsLiveNarration,
+        long LiveNarrationSeq,
+        TaskCompletionSource<bool>? StartedTcs);
+
+    private sealed record ReadySpeechItem(
+        string ProviderId,
+        string VoiceId,
+        bool FellBack,
+        TtsAudioPayload Payload,
+        long Generation,
+        bool IsLiveNarration,
+        long LiveNarrationSeq,
+        TaskCompletionSource<bool>? StartedTcs);
+
     private readonly Dictionary<string, IVoiceOutputProvider> _providers;
     private readonly IAudioPlayer _player;
-    private readonly SemaphoreSlim _queueSignal = new(0);
-    private readonly ConcurrentQueue<(string Text, UserPreferences Prefs, bool IsSensitive, long Generation)> _queue = new();
+    private readonly ConcurrentQueue<PendingSpeechItem> _pendingQueue = new();
+    private readonly SemaphoreSlim _pendingSignal = new(0);
+    private readonly Channel<ReadySpeechItem> _readyChannel = Channel.CreateBounded<ReadySpeechItem>(
+        new BoundedChannelOptions(2)
+        {
+            FullMode = BoundedChannelFullMode.Wait,
+            SingleWriter = true,
+            SingleReader = true
+        });
     private readonly CancellationTokenSource _disposeCts = new();
-    private readonly Task _workerTask;
+    private readonly Task _synthWorkerTask;
+    private readonly Task _playWorkerTask;
 
     private CancellationTokenSource _playbackCts = new();
     private readonly object _playbackLock = new();
     private long _generation;
+    private long _liveNarrationSeq;
+    private int _inflightItems;
     private volatile bool _isSpeaking;
 
     public event Action<bool>? SpeakingStateChanged;
+    public event Action<string, string, bool>? SentenceSpoken;
 
     public bool IsSpeaking => _isSpeaking;
 
@@ -32,7 +67,8 @@ public sealed class VoiceOutputCoordinator : IDisposable
     {
         _providers = providers.ToDictionary(p => p.ProviderId, StringComparer.OrdinalIgnoreCase);
         _player = player;
-        _workerTask = Task.Run(WorkerLoopAsync);
+        _synthWorkerTask = Task.Run(SynthWorkerLoopAsync);
+        _playWorkerTask = Task.Run(PlayWorkerLoopAsync);
     }
 
     public static bool ShouldSpeakForTurn(UserPreferences prefs, bool triggeredByVoice)
@@ -47,22 +83,46 @@ public sealed class VoiceOutputCoordinator : IDisposable
     }
 
     /// <summary>
-    /// Resolves the concrete provider + voice for a sentence's detected language ("ar" or "en").
+    /// Pre-warms selected TTS provider (e.g. Edge clock-skew pre-sync, resident Piper voice load,
+    /// and Windows OneCore COM activation) in the background on startup so Sentence 1 has zero cold penalty.
+    /// Respects Sensitive Session (never touches online Edge while sensitive).
+    /// </summary>
+    public async Task WarmUpAsync(UserPreferences prefs, bool isSensitiveSessionActive, CancellationToken ct = default)
+    {
+        var tasks = new List<Task>(2);
+        var (pid, vid) = VoiceModelCatalog.NormalizeEnglishTtsSelection(prefs.EnglishTtsProviderId, prefs.EnglishVoiceId);
+
+        if (_providers.TryGetValue(pid, out var selected) && (!isSensitiveSessionActive || !selected.IsOnline))
+        {
+            tasks.Add(SafeWarmUpAsync(selected, vid, ct));
+        }
+
+        if (!string.Equals(pid, VoiceModelCatalog.TtsProviderWindows, StringComparison.OrdinalIgnoreCase) &&
+            _providers.TryGetValue(VoiceModelCatalog.TtsProviderWindows, out var win))
+        {
+            tasks.Add(SafeWarmUpAsync(win, "windows-en-default", ct));
+        }
+
+        if (tasks.Count > 0)
+            await Task.WhenAll(tasks);
+    }
+
+    private static async Task SafeWarmUpAsync(IVoiceOutputProvider provider, string voiceId, CancellationToken ct)
+    {
+        try { await provider.WarmUpAsync(voiceId, ct); }
+        catch { }
+    }
+
+    /// <summary>
+    /// Resolves the concrete English TTS provider + voice.
     /// Protocol-layer Sensitive Session Guard: online providers (e.g. Edge Neural) are NEVER returned
     /// while isSensitiveSessionActive == true — automatically switches to an installed offline voice or returns null (mute).
     /// </summary>
-    public ResolvedTtsTarget? ResolveTarget(string languageCode, UserPreferences prefs, bool isSensitiveSessionActive)
+    public ResolvedTtsTarget? ResolveTarget(UserPreferences prefs, bool isSensitiveSessionActive)
     {
-        var lang = string.Equals(languageCode, "ar", StringComparison.OrdinalIgnoreCase) ? "ar" : "en";
-        var desiredProviderId = lang == "ar" ? prefs.ArabicTtsProviderId : prefs.EnglishTtsProviderId;
-        var desiredVoiceId = lang == "ar" ? prefs.ArabicVoiceId : prefs.EnglishVoiceId;
-
-        // Enforce Kokoro English-Only even if stale config tried assigning it to Arabic
-        if (!VoiceModelCatalog.IsProviderSelectableForLanguage(desiredProviderId, lang))
-        {
-            desiredProviderId = lang == "ar" ? VoiceModelCatalog.DefaultArabicTtsProviderId : VoiceModelCatalog.DefaultEnglishTtsProviderId;
-            desiredVoiceId = lang == "ar" ? VoiceModelCatalog.DefaultArabicVoiceId : VoiceModelCatalog.DefaultEnglishVoiceId;
-        }
+        var (desiredProviderId, desiredVoiceId) = VoiceModelCatalog.NormalizeEnglishTtsSelection(
+            prefs.EnglishTtsProviderId,
+            prefs.EnglishVoiceId);
 
         if (_providers.TryGetValue(desiredProviderId, out var desired) &&
             (!isSensitiveSessionActive || !desired.IsOnline) &&
@@ -71,17 +131,14 @@ public sealed class VoiceOutputCoordinator : IDisposable
             return new ResolvedTtsTarget(desired.ProviderId, desiredVoiceId, FellBackOffline: false);
         }
 
-        // Offline fallback chain (used during Sensitive Session OR when selected offline model isn't installed yet)
-        string[] fallbackOrder = lang == "ar"
-            ? [VoiceModelCatalog.TtsProviderPiper, VoiceModelCatalog.TtsProviderWindows]
-            : [VoiceModelCatalog.TtsProviderPiper, VoiceModelCatalog.TtsProviderKokoro, VoiceModelCatalog.TtsProviderWindows];
-
+        // Offline fallback chain (Sensitive Session OR when selected offline Piper voice isn't installed yet)
+        string[] fallbackOrder = [VoiceModelCatalog.TtsProviderPiper, VoiceModelCatalog.TtsProviderWindows];
         foreach (var fbId in fallbackOrder)
         {
             if (!_providers.TryGetValue(fbId, out var fbProvider)) continue;
             if (isSensitiveSessionActive && fbProvider.IsOnline) continue;
 
-            foreach (var v in VoiceModelCatalog.GetVoicesForLanguage(fbId, lang))
+            foreach (var v in VoiceModelCatalog.GetVoicesForLanguage(fbId, "en"))
             {
                 if (fbProvider.IsAvailableForVoice(v.VoiceId))
                     return new ResolvedTtsTarget(fbProvider.ProviderId, v.VoiceId, FellBackOffline: true);
@@ -91,14 +148,62 @@ public sealed class VoiceOutputCoordinator : IDisposable
         return null;
     }
 
+    /// <summary>
+    /// Enqueues a regular reply sentence into the 2-stage lookahead pipeline (plays in order with zero inter-sentence gap).
+    /// </summary>
     public void EnqueueSentence(string sentence, UserPreferences prefs, bool isSensitiveSessionActive)
     {
         var clean = SpeechTextSanitizer.SanitizeForSpeech(sentence);
         if (string.IsNullOrWhiteSpace(clean)) return;
 
         long gen = Interlocked.Read(ref _generation);
-        _queue.Enqueue((clean, prefs, isSensitiveSessionActive, gen));
-        _queueSignal.Release();
+        Interlocked.Increment(ref _inflightItems);
+        _pendingQueue.Enqueue(new PendingSpeechItem(clean, prefs, isSensitiveSessionActive, gen, IsLiveNarration: false, LiveNarrationSeq: 0, StartedTcs: null));
+        _pendingSignal.Release();
+    }
+
+    /// <summary>
+    /// Enqueues a live `speak()` narration with Latest-Wins freshness + bounded Start-Sync:
+    /// - Drops any older unsaid live narration queued behind a previous action so voice never lags 2–3 steps behind.
+    /// - Waits up to <paramref name="startSyncTimeoutMs"/> for audio playback to START (not finish), so the Pilot's
+    ///   next `act()` fires right as the voice begins explaining the move.
+    /// </summary>
+    public async Task<bool> EnqueueLiveNarrationAsync(
+        string sentence,
+        UserPreferences prefs,
+        bool isSensitiveSessionActive,
+        bool interruptCurrent = false,
+        int startSyncTimeoutMs = DefaultLiveStartSyncTimeoutMs,
+        CancellationToken ct = default)
+    {
+        var clean = SpeechTextSanitizer.SanitizeForSpeech(sentence);
+        if (string.IsNullOrWhiteSpace(clean)) return false;
+
+        if (interruptCurrent)
+            InterruptImmediately();
+
+        long liveSeq = Interlocked.Increment(ref _liveNarrationSeq);
+        long gen = Interlocked.Read(ref _generation);
+        var startedTcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        Interlocked.Increment(ref _inflightItems);
+        _pendingQueue.Enqueue(new PendingSpeechItem(clean, prefs, isSensitiveSessionActive, gen, IsLiveNarration: true, LiveNarrationSeq: liveSeq, StartedTcs: startedTcs));
+        _pendingSignal.Release();
+
+        if (startSyncTimeoutMs <= 0)
+            return false;
+
+        using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct, _disposeCts.Token);
+        timeoutCts.CancelAfter(startSyncTimeoutMs);
+        try
+        {
+            var completed = await Task.WhenAny(startedTcs.Task, Task.Delay(Timeout.Infinite, timeoutCts.Token));
+            return completed == startedTcs.Task && await startedTcs.Task;
+        }
+        catch (OperationCanceledException)
+        {
+            return false;
+        }
     }
 
     public async Task<bool> PreviewVoiceAsync(string providerId, string voiceId, double speechRate, string sampleText, CancellationToken ct = default)
@@ -124,7 +229,18 @@ public sealed class VoiceOutputCoordinator : IDisposable
     public void InterruptImmediately()
     {
         Interlocked.Increment(ref _generation);
-        while (_queue.TryDequeue(out _)) { }
+        Interlocked.Increment(ref _liveNarrationSeq);
+
+        while (_pendingQueue.TryDequeue(out var dropped))
+        {
+            dropped.StartedTcs?.TrySetResult(false);
+            DecrementInflight();
+        }
+        while (_readyChannel.Reader.TryRead(out var readyDropped))
+        {
+            readyDropped.StartedTcs?.TrySetResult(false);
+            DecrementInflight();
+        }
 
         lock (_playbackLock)
         {
@@ -136,66 +252,181 @@ public sealed class VoiceOutputCoordinator : IDisposable
         SetSpeaking(false);
     }
 
-    private async Task WorkerLoopAsync()
+    private bool IsStale(long generation, bool isLiveNarration, long liveSeq)
+    {
+        if (generation != Interlocked.Read(ref _generation))
+            return true;
+        if (isLiveNarration && liveSeq < Interlocked.Read(ref _liveNarrationSeq))
+            return true;
+        return false;
+    }
+
+    private async Task SynthWorkerLoopAsync()
     {
         while (!_disposeCts.IsCancellationRequested)
         {
             try
             {
-                await _queueSignal.WaitAsync(_disposeCts.Token);
+                await _pendingSignal.WaitAsync(_disposeCts.Token);
             }
             catch (OperationCanceledException)
             {
                 break;
             }
 
-            if (!_queue.TryDequeue(out var item))
+            if (!_pendingQueue.TryDequeue(out var item))
                 continue;
 
-            if (item.Generation != Interlocked.Read(ref _generation))
+            if (IsStale(item.Generation, item.IsLiveNarration, item.LiveNarrationSeq))
+            {
+                item.StartedTcs?.TrySetResult(false);
+                DecrementInflight();
                 continue;
+            }
 
             CancellationToken playCt;
             lock (_playbackLock)
                 playCt = _playbackCts.Token;
 
             using var linked = CancellationTokenSource.CreateLinkedTokenSource(playCt, _disposeCts.Token);
+            bool handedToPlay = false;
             try
             {
-                var lang = SpeechTextSanitizer.DetectPrimaryLanguage(item.Text);
-                var target = ResolveTarget(lang, item.Prefs, item.IsSensitive);
-                if (target is null) continue;
-
-                if (!_providers.TryGetValue(target.ProviderId, out var provider))
+                var target = ResolveTarget(item.Prefs, item.IsSensitive);
+                if (target is null || !_providers.TryGetValue(target.ProviderId, out var provider))
                     continue;
 
-                SetSpeaking(true);
+                string spokenProvider = target.ProviderId;
+                string spokenVoice = target.VoiceId;
+                bool fellBack = target.FellBackOffline;
+
                 var payload = await provider.SynthesizeAsync(item.Text, target.VoiceId, item.Prefs.TtsSpeechRate, linked.Token);
-                if (payload is null && target.ProviderId == VoiceModelCatalog.TtsProviderEdge)
+                if (payload is null && !IsStale(item.Generation, item.IsLiveNarration, item.LiveNarrationSeq))
                 {
-                    // Graceful offline fallback if Edge Neural network fails mid-turn
-                    var offlineTarget = ResolveTarget(lang, item.Prefs, isSensitiveSessionActive: true);
-                    if (offlineTarget is not null && _providers.TryGetValue(offlineTarget.ProviderId, out var fb))
-                        payload = await fb.SynthesizeAsync(item.Text, offlineTarget.VoiceId, item.Prefs.TtsSpeechRate, linked.Token);
+                    var fallbackTarget = ResolveFallbackExcluding(target.ProviderId, item.IsSensitive);
+                    if (fallbackTarget is not null && _providers.TryGetValue(fallbackTarget.ProviderId, out var fb))
+                    {
+                        payload = await fb.SynthesizeAsync(item.Text, fallbackTarget.VoiceId, item.Prefs.TtsSpeechRate, linked.Token);
+                        if (payload is not null)
+                        {
+                            spokenProvider = fallbackTarget.ProviderId;
+                            spokenVoice = fallbackTarget.VoiceId;
+                            fellBack = true;
+                        }
+                    }
                 }
 
-                if (payload is not null && payload.Bytes.Length > 0 && item.Generation == Interlocked.Read(ref _generation))
-                    await _player.PlayAsync(payload, linked.Token);
+                if (payload is not null && payload.Bytes.Length > 0 &&
+                    !IsStale(item.Generation, item.IsLiveNarration, item.LiveNarrationSeq))
+                {
+                    var ready = new ReadySpeechItem(
+                        spokenProvider,
+                        spokenVoice,
+                        fellBack,
+                        payload,
+                        item.Generation,
+                        item.IsLiveNarration,
+                        item.LiveNarrationSeq,
+                        item.StartedTcs);
+
+                    await _readyChannel.Writer.WriteAsync(ready, linked.Token);
+                    handedToPlay = true;
+                }
             }
             catch (OperationCanceledException)
             {
-                // Expected on InterruptImmediately
+                // Expected on InterruptImmediately or Dispose
             }
             catch
             {
-                // Never crash the app if a TTS synthesis attempt fails
+                // Never crash the app if synthesis fails
             }
             finally
             {
-                if (_queue.IsEmpty)
-                    SetSpeaking(false);
+                if (!handedToPlay)
+                {
+                    item.StartedTcs?.TrySetResult(false);
+                    DecrementInflight();
+                }
             }
         }
+    }
+
+    private async Task PlayWorkerLoopAsync()
+    {
+        try
+        {
+            while (await _readyChannel.Reader.WaitToReadAsync(_disposeCts.Token))
+            {
+                while (_readyChannel.Reader.TryRead(out var ready))
+                {
+                    if (IsStale(ready.Generation, ready.IsLiveNarration, ready.LiveNarrationSeq))
+                    {
+                        ready.StartedTcs?.TrySetResult(false);
+                        DecrementInflight();
+                        continue;
+                    }
+
+                    CancellationToken playCt;
+                    lock (_playbackLock)
+                        playCt = _playbackCts.Token;
+
+                    using var linked = CancellationTokenSource.CreateLinkedTokenSource(playCt, _disposeCts.Token);
+                    try
+                    {
+                        SetSpeaking(true);
+                        // Unblock Start-Sync the exact instant audio playback starts (not after it finishes!)
+                        ready.StartedTcs?.TrySetResult(true);
+                        try { SentenceSpoken?.Invoke(ready.ProviderId, ready.VoiceId, ready.FellBack); } catch { }
+                        await _player.PlayAsync(ready.Payload, linked.Token);
+                    }
+                    catch (OperationCanceledException)
+                    {
+                        // Expected on InterruptImmediately
+                    }
+                    catch
+                    {
+                        // Never crash on playback failure
+                    }
+                    finally
+                    {
+                        ready.StartedTcs?.TrySetResult(false);
+                        DecrementInflight();
+                    }
+                }
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            // Expected on Dispose
+        }
+    }
+
+    private void DecrementInflight()
+    {
+        if (Interlocked.Decrement(ref _inflightItems) <= 0)
+        {
+            Interlocked.Exchange(ref _inflightItems, 0);
+            SetSpeaking(false);
+        }
+    }
+
+    private ResolvedTtsTarget? ResolveFallbackExcluding(string excludedProviderId, bool isSensitiveSessionActive)
+    {
+        string[] order = [VoiceModelCatalog.TtsProviderPiper, VoiceModelCatalog.TtsProviderWindows];
+        foreach (var fbId in order)
+        {
+            if (string.Equals(fbId, excludedProviderId, StringComparison.OrdinalIgnoreCase)) continue;
+            if (!_providers.TryGetValue(fbId, out var fbProvider)) continue;
+            if (isSensitiveSessionActive && fbProvider.IsOnline) continue;
+
+            foreach (var v in VoiceModelCatalog.GetVoicesForLanguage(fbId, "en"))
+            {
+                if (fbProvider.IsAvailableForVoice(v.VoiceId))
+                    return new ResolvedTtsTarget(fbProvider.ProviderId, v.VoiceId, FellBackOffline: true);
+            }
+        }
+        return null;
     }
 
     private void SetSpeaking(bool speaking)
@@ -208,11 +439,19 @@ public sealed class VoiceOutputCoordinator : IDisposable
     public void Dispose()
     {
         InterruptImmediately();
+        _readyChannel.Writer.TryComplete();
         try { _disposeCts.Cancel(); } catch { }
-        try { _workerTask.Wait(TimeSpan.FromMilliseconds(500)); } catch { }
+        try { Task.WaitAll([_synthWorkerTask, _playWorkerTask], TimeSpan.FromMilliseconds(500)); } catch { }
         _disposeCts.Dispose();
         lock (_playbackLock) _playbackCts.Dispose();
-        _queueSignal.Dispose();
+        _pendingSignal.Dispose();
         _player.Dispose();
+        foreach (var p in _providers.Values)
+        {
+            if (p is IDisposable d)
+            {
+                try { d.Dispose(); } catch { }
+            }
+        }
     }
 }

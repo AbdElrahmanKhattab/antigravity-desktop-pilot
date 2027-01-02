@@ -41,47 +41,40 @@ public sealed class VoiceEndToEndIntegrationTests
             {
                 root["EnableAutoUpdateCheck"] = true;
                 root["SelectedSttModelId"] = "large-v3-turbo-q5_0";
-                root["SttLanguageMode"] = "mixed";
+                root["SttLanguageMode"] = "en";
                 root["TtsActivationMode"] = "voice_only";
-                root["ArabicTtsProviderId"] = "edge";
-                root["ArabicVoiceId"] = "ar-EG-SalmaNeural";
                 root["EnglishTtsProviderId"] = "piper";
                 root["EnglishVoiceId"] = "en_US-lessac-medium";
                 root["TtsSpeechRate"] = 1.15;
-                root["TtsReplyLanguage"] = "match";
+                root["TtsReplyLanguage"] = "en";
                 root["TtsStyle"] = "concise";
             });
 
             var loaded = store.Load();
-            // Pre-existing preferences survived untouched
             Assert.Equal("gemini-4-neon-medium", loaded.SelectedModel);
             Assert.Equal(420, loaded.OrbLeft);
-            // Wizard selections loaded identically
             Assert.Equal("large-v3-turbo-q5_0", loaded.SelectedSttModelId);
-            Assert.Equal("mixed", loaded.SttLanguageMode);
+            Assert.Equal("en", loaded.SttLanguageMode);
             Assert.Equal("voice_only", loaded.TtsActivationMode);
-            Assert.Equal("edge", loaded.ArabicTtsProviderId);
-            Assert.Equal("ar-EG-SalmaNeural", loaded.ArabicVoiceId);
             Assert.Equal("piper", loaded.EnglishTtsProviderId);
             Assert.Equal("en_US-lessac-medium", loaded.EnglishVoiceId);
             Assert.Equal(1.15, loaded.TtsSpeechRate);
 
-            // Feed loaded prefs into Phase 2 VoiceOutputCoordinator
-            var edge = new StubTtsProvider("edge", true, ["ar-EG-SalmaNeural", "en-US-AndrewMultilingualNeural"]);
+            var edge = new StubTtsProvider("edge", true, ["en-US-AndrewMultilingualNeural", "en-US-ChristopherNeural"]);
             var piper = new StubTtsProvider("piper", false, ["en_US-lessac-medium"]);
             using var coord = new VoiceOutputCoordinator([edge, piper], new StubPlayer());
 
-            var ar = coord.ResolveTarget("ar", loaded, isSensitiveSessionActive: false);
-            var en = coord.ResolveTarget("en", loaded, isSensitiveSessionActive: false);
-            Assert.Equal("edge", ar!.ProviderId);
+            var en = coord.ResolveTarget(loaded, isSensitiveSessionActive: false);
             Assert.Equal("piper", en!.ProviderId);
             Assert.Equal("en_US-lessac-medium", en.VoiceId);
 
-            // Sensitive Session blocks Edge Arabic (and mutes since no offline Arabic is installed), while Piper English stays offline!
-            Assert.Null(coord.ResolveTarget("ar", loaded, isSensitiveSessionActive: true));
-            var enSens = coord.ResolveTarget("en", loaded, isSensitiveSessionActive: true);
+            // Sensitive Session keeps offline Piper working and blocks online Edge when Edge is selected
+            var enSens = coord.ResolveTarget(loaded, isSensitiveSessionActive: true);
             Assert.NotNull(enSens);
             Assert.Equal("piper", enSens!.ProviderId);
+            var edgeSens = coord.ResolveTarget(loaded with { EnglishTtsProviderId = "edge", EnglishVoiceId = "en-US-ChristopherNeural" }, isSensitiveSessionActive: true);
+            Assert.Equal("piper", edgeSens!.ProviderId);
+            Assert.True(edgeSens.FellBackOffline);
         }
         finally
         {
@@ -99,47 +92,50 @@ public sealed class VoiceEndToEndIntegrationTests
             var fakeMp3 = new byte[512];
             Random.Shared.NextBytes(fakeMp3);
 
-            // Build a mock voice-previews-v1.zip for Kokoro fallback test
+            // Build a mock voice-previews-v1.zip for Piper pack fallback test
             var packPath = Path.Combine(tempDir, "voice-previews-v1.zip");
             using (var zip = ZipFile.Open(packPath, ZipArchiveMode.Create))
             {
-                var entry = zip.CreateEntry("kokoro_af_heart.mp3");
+                var entry = zip.CreateEntry("piper_en_US-amy-medium.mp3");
                 using var es = entry.Open();
                 es.Write(fakeMp3, 0, fakeMp3.Length);
             }
 
             var handler = new FakeHttpHandler(req =>
             {
-                if (req.RequestUri!.AbsoluteUri.Contains("ar_JO/kareem/medium/samples/speaker_0.mp3", StringComparison.Ordinal))
+                if (req.RequestUri!.AbsoluteUri.Contains("en_US/lessac/medium/samples/speaker_0.mp3", StringComparison.Ordinal))
                     return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(fakeMp3) });
                 return Task.FromResult(new HttpResponseMessage(HttpStatusCode.NotFound));
             });
 
             using var http = new HttpClient(handler);
-            using var preview = new VoicePreviewService(http, tempDir);
+            using var preview = new VoicePreviewService(http, tempDir, appBaseDir: tempDir, resourceAssembly: typeof(VoiceEndToEndIntegrationTests).Assembly);
             using var player = new StubPlayer();
 
-            // 1. Live RAM synthesis (Edge Neural)
+            // 1. Live RAM synthesis (Edge Neural) when preferLiveSynthesis=true
             var rLive = await preview.PreviewVoiceAsync(
-                "edge", "ar-EG-SalmaNeural", 1.0, player,
-                liveSynthesizeAndPlay: (_, _, _, _, _) => Task.FromResult(true));
+                "edge", "en-US-ChristopherNeural", 1.0, player,
+                liveSynthesizeAndPlay: (_, _, _, _, _) => Task.FromResult(true),
+                preferLiveSynthesis: true);
             Assert.True(rLive.Played);
             Assert.Equal("live_ram", rLive.Source);
 
             // 2. Uninstalled Piper voice -> fetches upstream HuggingFace sample MP3 strictly in RAM
             var rUp = await preview.PreviewVoiceAsync(
-                "piper", "ar_JO-kareem-medium", 1.0, player,
+                "piper", "en_US-lessac-medium", 1.0, player,
                 liveSynthesizeAndPlay: (_, _, _, _, _) => Task.FromResult(false),
-                previewPackZipPath: packPath);
+                previewPackZipPath: packPath,
+                preferLiveSynthesis: true);
             Assert.True(rUp.Played);
             Assert.Equal("upstream_sample_ram", rUp.Source);
             Assert.Equal(1, player.PlayCount);
 
-            // 3. Uninstalled Kokoro voice (no upstream URL) -> falls back to voice-previews-v1.zip strictly in RAM
+            // 3. Uninstalled Piper voice whose upstream 404s -> falls back to voice-previews-v1.zip strictly in RAM
             var rPack = await preview.PreviewVoiceAsync(
-                "kokoro", "af_heart", 1.0, player,
+                "piper", "en_US-amy-medium", 1.0, player,
                 liveSynthesizeAndPlay: (_, _, _, _, _) => Task.FromResult(false),
-                previewPackZipPath: packPath);
+                previewPackZipPath: packPath,
+                preferLiveSynthesis: true);
             Assert.True(rPack.Played);
             Assert.Equal("preview_pack_ram", rPack.Source);
             Assert.Equal(2, player.PlayCount);
@@ -254,7 +250,41 @@ public sealed class VoiceEndToEndIntegrationTests
     }
 
     [Fact]
-    public void InstallerProject_Never_References_DesktopPilotCore_Or_WhisperVulkan()
+    public async Task BundledOfflineVoicePreviews_Exist_For_Every_Catalog_Voice_And_Play_Offline_In_Ram()
+    {
+        var repoRoot = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", ".."));
+        var previewsDir = Path.Combine(repoRoot, "assets", "voice-previews");
+        Assert.True(Directory.Exists(previewsDir), $"Missing bundled previews directory: {previewsDir}");
+
+        // Throw if ANY network call is attempted — bundled previews MUST be 100% offline!
+        using var offlineHttp = new HttpClient(new FakeHttpHandler(_ => throw new InvalidOperationException("Network must not be used for bundled voice previews.")));
+        using var preview = new VoicePreviewService(
+            offlineHttp,
+            modelsRoot: repoRoot,
+            appBaseDir: repoRoot,
+            resourceAssembly: typeof(VoiceEndToEndIntegrationTests).Assembly);
+        using var player = new StubPlayer();
+
+        long totalBytes = 0;
+        foreach (var v in VoiceModelCatalog.TtsVoices)
+        {
+            var clipPath = Path.Combine(previewsDir, VoiceModelCatalog.GetPreviewClipFileName(v.ProviderId, v.VoiceId));
+            Assert.True(File.Exists(clipPath), $"Missing bundled preview clip for {v.ProviderId}/{v.VoiceId}: {clipPath}");
+            var len = new FileInfo(clipPath).Length;
+            Assert.InRange(len, 8_000, 200_000);
+            totalBytes += len;
+
+            var res = await preview.PreviewVoiceAsync(v.ProviderId, v.VoiceId, 1.0, player);
+            Assert.True(res.Played, $"Failed to play bundled offline clip for {v.ProviderId}/{v.VoiceId}: {res.Message}");
+            Assert.Equal("bundled_local_ram", res.Source);
+        }
+
+        Assert.Equal(VoiceModelCatalog.TtsVoices.Count, player.PlayCount);
+        Assert.True(totalBytes < 1_500_000, $"Total bundled previews too large ({totalBytes} bytes)");
+    }
+
+    [Fact]
+    public void InstallerProject_Embeds_VoicePreviews_Never_References_WhisperVulkan_And_RamPlayer_Has_Full_MfVtable()
     {
         var repoRoot = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", ".."));
         var installerCsproj = Path.Combine(repoRoot, "src", "DesktopPilot.Installer", "DesktopPilot.Installer.csproj");
@@ -264,6 +294,18 @@ public sealed class VoiceEndToEndIntegrationTests
         Assert.DoesNotContain("Whisper.net", xml, StringComparison.OrdinalIgnoreCase);
         Assert.Contains("VoiceModelCatalog.cs", xml, StringComparison.OrdinalIgnoreCase);
         Assert.Contains("ModelDownloadService.cs", xml, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("assets\\voice-previews\\*.mp3", xml, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("DesktopPilot.VoicePreviews.", xml, StringComparison.OrdinalIgnoreCase);
+
+        var appCsproj = Path.Combine(repoRoot, "src", "DesktopPilot.App", "DesktopPilot.App.csproj");
+        var appXml = File.ReadAllText(appCsproj);
+        Assert.Contains("assets\\voice-previews\\*.mp3", appXml, StringComparison.OrdinalIgnoreCase);
+
+        // Regression guard: IMFAttributes MUST declare all 30 methods (including SetString..CopyAllItems) before IMFSample.ConvertToContiguousBuffer
+        var ramPlayerSrc = File.ReadAllText(Path.Combine(repoRoot, "src", "DesktopPilot.App", "Native", "Win32RamAudioPlayer.cs"));
+        Assert.Contains("int SetString(", ramPlayerSrc, StringComparison.Ordinal);
+        Assert.Contains("int CopyAllItems(", ramPlayerSrc, StringComparison.Ordinal);
+        Assert.Contains("new int CopyAllItems(", ramPlayerSrc, StringComparison.Ordinal);
     }
 
     private sealed class StubTtsProvider(string id, bool isOnline, string[] voices) : IVoiceOutputProvider

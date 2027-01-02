@@ -209,10 +209,10 @@ public partial class App : System.Windows.Application
             [
                 new EdgeNeuralTtsProvider(),
                 new PiperTtsProvider(),
-                new KokoroTtsProvider(),
                 new WindowsBuiltInTtsProvider()
             ],
             new Win32RamAudioPlayer());
+        _ = _tts.WarmUpAsync(_prefs, isSensitiveSessionActive: false);
         _tts.SpeakingStateChanged += speaking =>
         {
             _handsFreeEngine.SetPilotSpeaking(speaking, DateTimeOffset.UtcNow);
@@ -220,6 +220,15 @@ public partial class App : System.Windows.Application
                 SyncHudState(HudOrbState.Speak, "SPEAKING");
             else if (!_turnActive && _bridge?.IsStopped != true)
                 SyncHudState(HudOrbState.Idle, _sensitiveState?.IsActive == true ? "SENSITIVE STANDBY" : "STANDBY");
+        };
+        _tts.SentenceSpoken += (providerId, voiceId, fellBack) =>
+        {
+            _audit?.Log("tts_spoken", new System.Text.Json.Nodes.JsonObject
+            {
+                ["provider"] = providerId,
+                ["voice"] = voiceId,
+                ["fellBack"] = fellBack
+            });
         };
 
         _overlay = new OverlayWindow();
@@ -306,6 +315,7 @@ public partial class App : System.Windows.Application
             _bridge.WindowProcessNameResolver = WindowFocusHelper.TryGetProcessNameByHwnd;
             _bridge.SensitiveImageCropper = SensitiveImageHelper.CropToScopeInRam;
             _bridge.VisionImageAnnotator = VisionGridStamper.StampCoordinateGrid;
+            _bridge.VisionImageAnnotatorWithContext = VisionGridStamper.StampCoordinateGrid;
             _bridge.ElementFromPointResolver = NativeUiaHelper.TryGetElementAtPoint;
             _bridge.FrameThumbnailCapturer = FrameThumbnailHelper.Capture16x16Grayscale;
             _bridge.SensitiveSessionPaused += reason => Dispatcher.BeginInvoke(async () =>
@@ -338,6 +348,20 @@ public partial class App : System.Windows.Application
             _bridge.ScreenWriteRequested += cmd => _overlay.ShowScreenMessage(cmd);
             _bridge.ScreenClearRequested += cmd => _overlay.ClearScreenMessage(cmd.IncludeCursor);
             _bridge.PilotCursorRequested += cmd => _overlay.MovePilotCursor(cmd);
+            _bridge.SpeakStartSyncAsync = async (text, interrupt, ct) =>
+            {
+                if (_tts is null) return false;
+                if (VoiceModelCatalog.NormalizeTtsActivationMode(_prefs.TtsActivationMode) == VoiceModelCatalog.TtsActivationMuted)
+                    return false;
+                _hudFeed.AddAction("speak", text.Length > 70 ? text[..70] + "…" : text);
+                return await _tts.EnqueueLiveNarrationAsync(
+                    text,
+                    _prefs,
+                    _sensitiveState?.IsActive == true,
+                    interruptCurrent: interrupt,
+                    startSyncTimeoutMs: VoiceOutputCoordinator.DefaultLiveStartSyncTimeoutMs,
+                    ct: ct);
+            };
             _bridge.SessionAutoAllowChanged += enabled =>
             {
                 _pill.SetAutoAllowState(enabled);
@@ -581,8 +605,14 @@ public partial class App : System.Windows.Application
     private async Task ApplyUpdatedPreferencesAsync(UserPreferences updated)
     {
         bool sttModelChanged = !string.Equals(_prefs.SelectedSttModelId, updated.SelectedSttModelId, StringComparison.OrdinalIgnoreCase);
+        bool ttsVoiceChanged =
+            !string.Equals(_prefs.EnglishTtsProviderId, updated.EnglishTtsProviderId, StringComparison.OrdinalIgnoreCase) ||
+            !string.Equals(_prefs.EnglishVoiceId, updated.EnglishVoiceId, StringComparison.OrdinalIgnoreCase);
         _prefs = updated;
         _prefsStore?.Save(_prefs);
+
+        if (ttsVoiceChanged && _tts is not null)
+            _ = _tts.WarmUpAsync(_prefs, _sensitiveState?.IsActive == true);
 
         if (_policy is not null)
             _policy.AllowGuardedVisualFallback = _prefs.VisualFallbackEnabled;
@@ -1011,7 +1041,9 @@ public partial class App : System.Windows.Application
         _activeTurnRawGoal = prompt;
         _tts?.InterruptImmediately();
         _ttsSentenceBuffer.Reset();
-        _turnSpeakActive = VoiceOutputCoordinator.ShouldSpeakForTurn(_prefs, triggeredByVoice);
+        _turnSpeakActive = VoiceOutputCoordinator.ShouldSpeakForTurn(_prefs, triggeredByVoice) ||
+            (VoiceModelCatalog.NormalizeTtsActivationMode(_prefs.TtsActivationMode) != VoiceModelCatalog.TtsActivationMuted &&
+             AcpSessionClient.PromptRequestsLiveSpeech(prompt));
         CancelLiveSteeringFallbackTimer();
         var tcs = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         _activeTurnTask = tcs.Task;

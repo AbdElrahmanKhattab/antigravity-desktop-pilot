@@ -35,10 +35,16 @@ try {
         }
     }
 
-    # Ensure assets\antigravity-desktop-pilot.ico is present
+    # Ensure assets\antigravity-desktop-pilot.ico and bundled offline voice previews are present
     $assetsDir = Join-Path $StageDir 'assets'
     New-Item -ItemType Directory -Force -Path $assetsDir | Out-Null
     Copy-Item -LiteralPath (Join-Path $RepoRoot 'assets\antigravity-desktop-pilot.ico') -Destination (Join-Path $assetsDir 'antigravity-desktop-pilot.ico') -Force
+    $previewSrcDir = Join-Path $RepoRoot 'assets\voice-previews'
+    if (Test-Path -LiteralPath $previewSrcDir) {
+        $previewOutDir = Join-Path $assetsDir 'voice-previews'
+        New-Item -ItemType Directory -Force -Path $previewOutDir | Out-Null
+        Copy-Item -Path (Join-Path $previewSrcDir '*.mp3') -Destination $previewOutDir -Force
+    }
 
     # Copy user-friendly docs & installer scripts
     $scriptsOut = Join-Path $StageDir 'scripts'

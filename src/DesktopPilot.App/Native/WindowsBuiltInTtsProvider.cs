@@ -5,7 +5,7 @@ using Windows.Media.SpeechSynthesis;
 namespace DesktopPilot.App.Native;
 
 /// <summary>
-/// 0 MB offline fallback TTS provider using built-in Windows OneCore WinRT SpeechSynthesizer,
+/// 0 MB offline instant fallback TTS provider (~100 ms once warm) using built-in Windows OneCore WinRT SpeechSynthesizer,
 /// synthesizing WAV bytes strictly into RAM (zero disk files).
 /// </summary>
 public sealed class WindowsBuiltInTtsProvider : IVoiceOutputProvider
@@ -18,16 +18,25 @@ public sealed class WindowsBuiltInTtsProvider : IVoiceOutputProvider
         try
         {
             var voices = SpeechSynthesizer.AllVoices;
-            if (voices.Count == 0) return false;
-            bool wantsArabic = voiceId.Contains("-ar-", StringComparison.OrdinalIgnoreCase) ||
-                               voiceId.StartsWith("ar", StringComparison.OrdinalIgnoreCase);
-            return wantsArabic
-                ? voices.Any(v => v.Language.StartsWith("ar", StringComparison.OrdinalIgnoreCase))
-                : voices.Any(v => v.Language.StartsWith("en", StringComparison.OrdinalIgnoreCase)) || voices.Count > 0;
+            return voices.Count > 0 &&
+                   (voices.Any(v => v.Language.StartsWith("en", StringComparison.OrdinalIgnoreCase)) || voices.Count > 0);
         }
         catch
         {
             return false;
+        }
+    }
+
+    public async Task WarmUpAsync(string? voiceId = null, CancellationToken ct = default)
+    {
+        try
+        {
+            // Triggers one-time WinRT OneCore COM/voice load (~2s cold -> ~100ms warm for all subsequent replies)
+            await SynthesizeAsync("Ready.", voiceId ?? "windows-en-default", 1.0, ct);
+        }
+        catch
+        {
+            // Non-fatal warmup
         }
     }
 
@@ -44,10 +53,8 @@ public sealed class WindowsBuiltInTtsProvider : IVoiceOutputProvider
             synth.Options.SpeakingRate = VoiceModelCatalog.ClampSpeechRate(speechRate);
 
             var voices = SpeechSynthesizer.AllVoices;
-            bool wantsArabic = voiceId.Contains("-ar-", StringComparison.OrdinalIgnoreCase) ||
-                               voiceId.StartsWith("ar", StringComparison.OrdinalIgnoreCase);
             var matched = voices.FirstOrDefault(v =>
-                v.Language.StartsWith(wantsArabic ? "ar" : "en", StringComparison.OrdinalIgnoreCase));
+                v.Language.StartsWith("en", StringComparison.OrdinalIgnoreCase));
             if (matched is not null)
                 synth.Voice = matched;
 

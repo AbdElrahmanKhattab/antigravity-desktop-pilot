@@ -195,6 +195,34 @@ public sealed class ModelDownloadService : IDisposable
         }
     }
 
+    public static async Task ExtractTarBz2Async(string archivePath, string destinationDir, CancellationToken ct = default)
+    {
+        if (string.IsNullOrWhiteSpace(archivePath) || !File.Exists(archivePath))
+            throw new FileNotFoundException("Archive not found for extraction.", archivePath);
+
+        Directory.CreateDirectory(destinationDir);
+        var psi = new ProcessStartInfo
+        {
+            FileName = "tar.exe",
+            UseShellExecute = false,
+            CreateNoWindow = true,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true
+        };
+        psi.ArgumentList.Add("-xjf");
+        psi.ArgumentList.Add(archivePath);
+        psi.ArgumentList.Add("-C");
+        psi.ArgumentList.Add(destinationDir);
+
+        using var proc = Process.Start(psi)
+            ?? throw new InvalidOperationException("Failed to launch Windows tar.exe to extract archive.");
+        var errTask = proc.StandardError.ReadToEndAsync(ct);
+        await proc.WaitForExitAsync(ct);
+        var err = await errTask;
+        if (proc.ExitCode != 0)
+            throw new IOException($"tar.exe failed extracting {Path.GetFileName(archivePath)} (exit {proc.ExitCode}): {err.Trim()}");
+    }
+
     public static long DeleteModelFile(string filePath)
     {
         if (string.IsNullOrWhiteSpace(filePath) || !File.Exists(filePath)) return 0;

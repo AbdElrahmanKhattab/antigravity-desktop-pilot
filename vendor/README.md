@@ -20,13 +20,11 @@ Downloaded STT & TTS models are stored persistently under `%LOCALAPPDATA%\Antigr
 | **`medium` (Balanced)** | `ggml-medium-q5_0.bin` | ~514 MB | `https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-medium-q5_0.bin` | `19fea4b380c3a618ec4723c3eef2eb785ffba0d0538cf43f8f235e7b3b34220f` |
 | **`lite` (Lightweight)** | `ggml-small-q5_1.bin` | ~181 MB | `https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-small-q5_1.bin` | `ae85e4a935d7a567bd102fe55afc16bb595bdb618e11b2fc7591bc08120411bb` |
 
-## Piper Offline TTS Runtime & Voices (`rhasspy/piper` & `rhasspy/piper-voices`, MIT / CC-BY)
+## Piper Offline English TTS Runtime & Voices (`rhasspy/piper` & `rhasspy/piper-voices`, MIT / CC-BY)
 
 | Artifact / Voice ID | File (`models/tts/piper/...`) | Pinned SHA-256 |
 | :--- | :--- | :--- |
 | **Piper Windows x64 Runtime (`2023.11.14-2`)** | `runtime/piper_windows_amd64.zip` (~22.5 MB, on-demand) | `f3c58906402b24f3a96d92145f58acba6d86c9b5db896d207f78dc80811efcea` |
-| `ar_JO-kareem-medium` | `voices/ar_JO-kareem-medium.onnx` | `4b8adef5312e5fce20abb2b10a2426f423b83a662e1dbb32aa12127a4af38bca` |
-| `ar_JO-kareem-medium` | `voices/ar_JO-kareem-medium.onnx.json` | `09f4f2134f392f7bd006708252bead7e0b836c51d368df0133dbd0f8efce3f22` |
 | `en_US-lessac-medium` | `voices/en_US-lessac-medium.onnx` | `5efe09e69902187827af646e1a6e9d269dee769f9877d17b16b1b46eeaaf019f` |
 | `en_US-lessac-medium` | `voices/en_US-lessac-medium.onnx.json` | `efe19c417bed055f2d69908248c6ba650fa135bc868b0e6abb3da181dab690a0` |
 | `en_US-amy-medium` | `voices/en_US-amy-medium.onnx` | `cf9ccdec59f05adee47173f6fb4d89e8b0c5f30c178748d2572fe4efd1d2724c` |
@@ -36,11 +34,13 @@ Downloaded STT & TTS models are stored persistently under `%LOCALAPPDATA%\Antigr
 | `en_GB-alan-medium` | `voices/en_GB-alan-medium.onnx` | `149984ff0aedb53d9d5a0051f5ce5d0532bca5237d7a8f16ec624d4d98904dd1` |
 | `en_GB-alan-medium` | `voices/en_GB-alan-medium.onnx.json` | `7031e69a78c5341023de991664157704abc5c2e1e8068cdf0e91c7338fcfe685` |
 
-## Pre-Download Voice Previews & Licenses
+## Bundled Offline Voice Previews & Licenses (`assets/voice-previews/`)
 
-- **Piper Voice Previews:** Streamed directly into RAM from official `rhasspy/piper-voices` HuggingFace `samples/speaker_0.mp3` endpoints (MIT / CC-BY voice licenses).
-- **Kokoro-82M (`hexgrad/Kokoro-82M`, Apache-2.0, English Only):** Runs offline via on-demand `sherpa-onnx` (`kokoro-int8-en-v0_19`, ~103 MB single download unlocking all English speakers); pre-download previews fall back to an optional SHA-256 verified `voice-previews-v1.zip` release asset extracted strictly in RAM.
-- **Edge Neural & Windows Built-in:** Synthesize previews live in RAM (0 MB download; zero disk audio files).
+All **10 English catalog voices** ship with compact offline `.mp3` preview clips (~400 KB total) embedded directly inside `AntigravityDesktopPilot-Setup.exe` (`DesktopPilot.VoicePreviews.*`) and copied to `<InstallDir>\assets\voice-previews\`, so clicking **▶ Preview** plays strictly in RAM in `<50 ms` with zero network delay and zero temporary audio files on disk:
+
+- **Edge Neural Voices (5 clips — Andrew, Christopher, Aria, Guy, Sonia):** Synthesized via Microsoft Edge Read Aloud (`Sec-MS-GEC v2`) for instant offline preview; live replies synthesize on demand in RAM with startup pre-warm, silence trimming, and 0 ms short-phrase LRU cache, and auto-switch offline during Sensitive Session.
+- **Piper Offline Voices (4 clips — Lessac, Amy, Ryan, Alan):** Official `rhasspy/piper-voices` HuggingFace `samples/speaker_0.mp3` speaker samples (MIT / CC-BY voice licenses); live synthesis runs via a warm resident `piper.exe` process strictly in RAM.
+- **Windows Built-in (1 clip):** Offline preview clip bundled for Setup Wizard + instant (~100 ms warm) Windows OneCore offline synthesis in the app (0 MB download).
 
 ## Setup
 
