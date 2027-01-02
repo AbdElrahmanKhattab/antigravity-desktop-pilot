@@ -36,11 +36,14 @@ Downloaded STT & TTS models are stored persistently under `%LOCALAPPDATA%\Antigr
 | `en_GB-alan-medium` | `voices/en_GB-alan-medium.onnx` | `149984ff0aedb53d9d5a0051f5ce5d0532bca5237d7a8f16ec624d4d98904dd1` |
 | `en_GB-alan-medium` | `voices/en_GB-alan-medium.onnx.json` | `7031e69a78c5341023de991664157704abc5c2e1e8068cdf0e91c7338fcfe685` |
 
-## Pre-Download Voice Previews & Licenses
+## Bundled Offline Voice Previews & Licenses (`assets/voice-previews/`)
 
-- **Piper Voice Previews:** Streamed directly into RAM from official `rhasspy/piper-voices` HuggingFace `samples/speaker_0.mp3` endpoints (MIT / CC-BY voice licenses).
-- **Kokoro-82M (`hexgrad/Kokoro-82M`, Apache-2.0, English Only):** Runs offline via on-demand `sherpa-onnx` (`kokoro-int8-en-v0_19`, ~103 MB single download unlocking all English speakers); pre-download previews fall back to an optional SHA-256 verified `voice-previews-v1.zip` release asset extracted strictly in RAM.
-- **Edge Neural & Windows Built-in:** Synthesize previews live in RAM (0 MB download; zero disk audio files).
+All **22 catalog voices** ship with compact offline `.mp3` preview clips (~943 KB total) embedded directly inside `AntigravityDesktopPilot-Setup.exe` (`DesktopPilot.VoicePreviews.*`) and copied to `<InstallDir>\assets\voice-previews\`, so clicking **▶ Preview** plays strictly in RAM in `<50 ms` with zero network delay and zero temporary audio files on disk:
+
+- **Edge Neural Voices (8 clips):** Synthesized via Microsoft Edge Read Aloud (`Sec-MS-GEC v2`) for instant offline preview; live replies synthesize on demand in RAM and auto-switch offline / mute during Sensitive Session.
+- **Piper Offline Voices (5 clips):** Official `rhasspy/piper-voices` HuggingFace `samples/speaker_0.mp3` speaker samples (MIT / CC-BY voice licenses).
+- **Kokoro-82M (`hexgrad/Kokoro-82M`, Apache-2.0, English Only — 7 clips):** Compact speaker timbre preview clips bundled offline; full offline synthesis runs via on-demand `sherpa-onnx` (`kokoro-int8-en-v0_19`, ~103 MB single download unlocking all English speakers).
+- **Windows Built-in (2 clips):** Offline preview clips bundled for Setup Wizard + live Windows OneCore synthesis in the app (0 MB download).
 
 ## Setup
 

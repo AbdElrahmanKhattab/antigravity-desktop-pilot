@@ -24,6 +24,7 @@
   <ItemGroup>
     <Resource Include="..\..\assets\antigravity-desktop-pilot-icon-squircle-1024.png" Link="Assets\logo.png" />
     <Resource Include="..\..\assets\antigravity-desktop-pilot.ico" Link="Assets\app.ico" />
+    <EmbeddedResource Include="..\..\assets\voice-previews\*.mp3" LogicalName="DesktopPilot.VoicePreviews.%(Filename)%(Extension)" />
     <EmbeddedResource Include="$(PayloadZipPath)" LogicalName="DesktopPilot.Payload.zip" Condition="'$(PayloadZipPath)' != '' and Exists('$(PayloadZipPath)')" />
   </ItemGroup>
 </Project>

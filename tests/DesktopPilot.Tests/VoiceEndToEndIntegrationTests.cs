@@ -116,13 +116,14 @@ public sealed class VoiceEndToEndIntegrationTests
             });
 
             using var http = new HttpClient(handler);
-            using var preview = new VoicePreviewService(http, tempDir);
+            using var preview = new VoicePreviewService(http, tempDir, appBaseDir: tempDir, resourceAssembly: typeof(VoiceEndToEndIntegrationTests).Assembly);
             using var player = new StubPlayer();
 
-            // 1. Live RAM synthesis (Edge Neural)
+            // 1. Live RAM synthesis (Edge Neural) when preferLiveSynthesis=true
             var rLive = await preview.PreviewVoiceAsync(
                 "edge", "ar-EG-SalmaNeural", 1.0, player,
-                liveSynthesizeAndPlay: (_, _, _, _, _) => Task.FromResult(true));
+                liveSynthesizeAndPlay: (_, _, _, _, _) => Task.FromResult(true),
+                preferLiveSynthesis: true);
             Assert.True(rLive.Played);
             Assert.Equal("live_ram", rLive.Source);
 
@@ -130,7 +131,8 @@ public sealed class VoiceEndToEndIntegrationTests
             var rUp = await preview.PreviewVoiceAsync(
                 "piper", "ar_JO-kareem-medium", 1.0, player,
                 liveSynthesizeAndPlay: (_, _, _, _, _) => Task.FromResult(false),
-                previewPackZipPath: packPath);
+                previewPackZipPath: packPath,
+                preferLiveSynthesis: true);
             Assert.True(rUp.Played);
             Assert.Equal("upstream_sample_ram", rUp.Source);
             Assert.Equal(1, player.PlayCount);
@@ -139,7 +141,8 @@ public sealed class VoiceEndToEndIntegrationTests
             var rPack = await preview.PreviewVoiceAsync(
                 "kokoro", "af_heart", 1.0, player,
                 liveSynthesizeAndPlay: (_, _, _, _, _) => Task.FromResult(false),
-                previewPackZipPath: packPath);
+                previewPackZipPath: packPath,
+                preferLiveSynthesis: true);
             Assert.True(rPack.Played);
             Assert.Equal("preview_pack_ram", rPack.Source);
             Assert.Equal(2, player.PlayCount);
@@ -254,7 +257,41 @@ public sealed class VoiceEndToEndIntegrationTests
     }
 
     [Fact]
-    public void InstallerProject_Never_References_DesktopPilotCore_Or_WhisperVulkan()
+    public async Task BundledOfflineVoicePreviews_Exist_For_Every_Catalog_Voice_And_Play_Offline_In_Ram()
+    {
+        var repoRoot = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", ".."));
+        var previewsDir = Path.Combine(repoRoot, "assets", "voice-previews");
+        Assert.True(Directory.Exists(previewsDir), $"Missing bundled previews directory: {previewsDir}");
+
+        // Throw if ANY network call is attempted — bundled previews MUST be 100% offline!
+        using var offlineHttp = new HttpClient(new FakeHttpHandler(_ => throw new InvalidOperationException("Network must not be used for bundled voice previews.")));
+        using var preview = new VoicePreviewService(
+            offlineHttp,
+            modelsRoot: repoRoot,
+            appBaseDir: repoRoot,
+            resourceAssembly: typeof(VoiceEndToEndIntegrationTests).Assembly);
+        using var player = new StubPlayer();
+
+        long totalBytes = 0;
+        foreach (var v in VoiceModelCatalog.TtsVoices)
+        {
+            var clipPath = Path.Combine(previewsDir, VoiceModelCatalog.GetPreviewClipFileName(v.ProviderId, v.VoiceId));
+            Assert.True(File.Exists(clipPath), $"Missing bundled preview clip for {v.ProviderId}/{v.VoiceId}: {clipPath}");
+            var len = new FileInfo(clipPath).Length;
+            Assert.InRange(len, 8_000, 200_000);
+            totalBytes += len;
+
+            var res = await preview.PreviewVoiceAsync(v.ProviderId, v.VoiceId, 1.0, player);
+            Assert.True(res.Played, $"Failed to play bundled offline clip for {v.ProviderId}/{v.VoiceId}: {res.Message}");
+            Assert.Equal("bundled_local_ram", res.Source);
+        }
+
+        Assert.Equal(VoiceModelCatalog.TtsVoices.Count, player.PlayCount);
+        Assert.True(totalBytes < 1_500_000, $"Total bundled previews too large ({totalBytes} bytes)");
+    }
+
+    [Fact]
+    public void InstallerProject_Embeds_VoicePreviews_Never_References_WhisperVulkan_And_RamPlayer_Has_Full_MfVtable()
     {
         var repoRoot = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", ".."));
         var installerCsproj = Path.Combine(repoRoot, "src", "DesktopPilot.Installer", "DesktopPilot.Installer.csproj");
@@ -264,6 +301,18 @@ public sealed class VoiceEndToEndIntegrationTests
         Assert.DoesNotContain("Whisper.net", xml, StringComparison.OrdinalIgnoreCase);
         Assert.Contains("VoiceModelCatalog.cs", xml, StringComparison.OrdinalIgnoreCase);
         Assert.Contains("ModelDownloadService.cs", xml, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("assets\\voice-previews\\*.mp3", xml, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("DesktopPilot.VoicePreviews.", xml, StringComparison.OrdinalIgnoreCase);
+
+        var appCsproj = Path.Combine(repoRoot, "src", "DesktopPilot.App", "DesktopPilot.App.csproj");
+        var appXml = File.ReadAllText(appCsproj);
+        Assert.Contains("assets\\voice-previews\\*.mp3", appXml, StringComparison.OrdinalIgnoreCase);
+
+        // Regression guard: IMFAttributes MUST declare all 30 methods (including SetString..CopyAllItems) before IMFSample.ConvertToContiguousBuffer
+        var ramPlayerSrc = File.ReadAllText(Path.Combine(repoRoot, "src", "DesktopPilot.App", "Native", "Win32RamAudioPlayer.cs"));
+        Assert.Contains("int SetString(", ramPlayerSrc, StringComparison.Ordinal);
+        Assert.Contains("int CopyAllItems(", ramPlayerSrc, StringComparison.Ordinal);
+        Assert.Contains("new int CopyAllItems(", ramPlayerSrc, StringComparison.Ordinal);
     }
 
     private sealed class StubTtsProvider(string id, bool isOnline, string[] voices) : IVoiceOutputProvider

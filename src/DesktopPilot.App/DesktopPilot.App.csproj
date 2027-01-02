@@ -13,7 +13,9 @@
     <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.3124.44" />
   </ItemGroup>
   <ItemGroup>
+    <Resource Include="..\..\assets\antigravity-desktop-pilot-icon-squircle-1024.png" Link="Assets\logo.png" />
     <Content Include="..\..\assets\antigravity-desktop-pilot.ico" Link="assets\antigravity-desktop-pilot.ico" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="..\..\assets\voice-previews\*.mp3" Link="assets\voice-previews\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="Assets\Hud\hud.html" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
   <ItemGroup>

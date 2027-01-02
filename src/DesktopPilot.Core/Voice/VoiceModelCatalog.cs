@@ -481,6 +481,12 @@ public static class VoiceModelCatalog
         return null;
     }
 
+    public static string GetPreviewClipFileName(string providerId, string voiceId) =>
+        $"{providerId.Trim().ToLowerInvariant()}_{voiceId.Trim()}.mp3";
+
+    public static string GetEmbeddedPreviewResourceName(string providerId, string voiceId) =>
+        $"DesktopPilot.VoicePreviews.{GetPreviewClipFileName(providerId, voiceId)}";
+
     public static string FormatBytes(long bytes)
     {
         if (bytes <= 0) return "0 MB";

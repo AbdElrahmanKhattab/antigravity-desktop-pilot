@@ -1,6 +1,7 @@
 using System.IO;
 using System.IO.Compression;
 using System.Net.Http;
+using System.Reflection;
 
 namespace DesktopPilot.Core.Voice;
 
@@ -8,10 +9,10 @@ public sealed record VoicePreviewResult(bool Played, string Source, string? Mess
 
 /// <summary>
 /// RAM-only voice preview service shared between App SettingsWindow and Installer Wizard:
-/// 1) Live RAM synthesis for Edge Neural, Windows Built-in, and already-installed offline Piper/Kokoro voices.
-/// 2) Pre-download previews for uninstalled offline voices: fetches upstream HuggingFace sample MP3 directly
-///    into RAM where available, with fallback to a SHA-256 verified voice-previews-v1.zip pack.
-/// Zero audio files (.mp3/.wav) are ever written to disk.
+/// 1) Instant (&lt;50ms) offline bundled MP3 clips embedded inside Setup.exe or copied under assets\voice-previews\
+///    (zero network wait, zero temp audio files written to disk).
+/// 2) Live RAM synthesis (Edge Neural v2, Windows Built-in, or installed local Piper/Kokoro voices).
+/// 3) Upstream sample MP3 / pinned voice-previews-v1.zip fallback strictly in RAM.
 /// </summary>
 public sealed class VoicePreviewService : IDisposable
 {
@@ -21,8 +22,14 @@ public sealed class VoicePreviewService : IDisposable
     private readonly HttpClient _http;
     private readonly bool _ownsHttp;
     private readonly string _modelsRoot;
+    private readonly string _appBaseDir;
+    private readonly Assembly _resourceAssembly;
 
-    public VoicePreviewService(HttpClient? httpClient = null, string? modelsRoot = null)
+    public VoicePreviewService(
+        HttpClient? httpClient = null,
+        string? modelsRoot = null,
+        string? appBaseDir = null,
+        Assembly? resourceAssembly = null)
     {
         if (httpClient is not null)
         {
@@ -32,16 +39,80 @@ public sealed class VoicePreviewService : IDisposable
         else
         {
             _http = new HttpClient { Timeout = TimeSpan.FromSeconds(15) };
-            _http.DefaultRequestHeaders.UserAgent.ParseAdd("AntigravityDesktopPilot-Preview/1.2");
+            _http.DefaultRequestHeaders.UserAgent.ParseAdd("AntigravityDesktopPilot-Preview/1.3");
             _ownsHttp = true;
         }
         _modelsRoot = string.IsNullOrWhiteSpace(modelsRoot) ? VoiceModelCatalog.DefaultModelsRoot : modelsRoot;
+        _appBaseDir = string.IsNullOrWhiteSpace(appBaseDir) ? AppContext.BaseDirectory : appBaseDir;
+        _resourceAssembly = resourceAssembly ?? Assembly.GetEntryAssembly() ?? typeof(VoicePreviewService).Assembly;
     }
 
     public static string GetSampleTextForLanguage(string languageCode) =>
         string.Equals(languageCode, "ar", StringComparison.OrdinalIgnoreCase)
             ? DefaultArabicSampleText
             : DefaultEnglishSampleText;
+
+    public byte[]? TryLoadBundledPreviewBytes(string providerId, string voiceId, out string source)
+    {
+        source = "none";
+        var resName = VoiceModelCatalog.GetEmbeddedPreviewResourceName(providerId, voiceId);
+        var fileName = VoiceModelCatalog.GetPreviewClipFileName(providerId, voiceId);
+
+        // 1. Embedded resource (Setup.exe single-file or host assembly)
+        foreach (var asm in new[] { _resourceAssembly, typeof(VoicePreviewService).Assembly }.Distinct())
+        {
+            try
+            {
+                using var stream = asm.GetManifestResourceStream(resName);
+                if (stream is not null && stream.Length > 128)
+                {
+                    using var ms = new MemoryStream((int)stream.Length);
+                    stream.CopyTo(ms);
+                    source = "bundled_embedded_ram";
+                    return ms.ToArray();
+                }
+            }
+            catch { }
+        }
+
+        // 2. Installed application folder assets\voice-previews\<provider>_<voice>.mp3 (and dev repo root fallback)
+        foreach (var dir in EnumerateLocalPreviewDirs(_appBaseDir))
+        {
+            try
+            {
+                var path = Path.Combine(dir, fileName);
+                if (File.Exists(path))
+                {
+                    var bytes = File.ReadAllBytes(path);
+                    if (bytes.Length > 128)
+                    {
+                        source = "bundled_local_ram";
+                        return bytes;
+                    }
+                }
+            }
+            catch { }
+        }
+
+        return null;
+    }
+
+    public static IReadOnlyList<string> EnumerateLocalPreviewDirs(string appBaseDir)
+    {
+        var dirs = new List<string>(2);
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var primary = Path.Combine(appBaseDir, "assets", "voice-previews");
+        if (seen.Add(primary)) dirs.Add(primary);
+
+        try
+        {
+            var repoDev = Path.GetFullPath(Path.Combine(appBaseDir, "..", "..", "..", "..", "..", "assets", "voice-previews"));
+            if (seen.Add(repoDev)) dirs.Add(repoDev);
+        }
+        catch { }
+
+        return dirs;
+    }
 
     public async Task<VoicePreviewResult> PreviewVoiceAsync(
         string providerId,
@@ -50,6 +121,7 @@ public sealed class VoicePreviewService : IDisposable
         IAudioPlayer player,
         Func<string, string, double, string, CancellationToken, Task<bool>>? liveSynthesizeAndPlay = null,
         string? previewPackZipPath = null,
+        bool preferLiveSynthesis = false,
         CancellationToken ct = default)
     {
         var desc = VoiceModelCatalog.FindTtsVoice(providerId, voiceId);
@@ -58,7 +130,18 @@ public sealed class VoicePreviewService : IDisposable
 
         var sampleText = GetSampleTextForLanguage(desc.LanguageCode);
 
-        // 1. Live RAM synthesis (Edge Neural, Windows Built-in, or already-installed local voice)
+        // Option A (default): Instant (<50ms) offline bundled clip first
+        if (!preferLiveSynthesis)
+        {
+            var bundled = TryLoadBundledPreviewBytes(providerId, voiceId, out var bundledSource);
+            if (bundled is not null)
+            {
+                await player.PlayAsync(new TtsAudioPayload(bundled, "mp3", 24000, 1, 16), ct);
+                return new VoicePreviewResult(true, bundledSource);
+            }
+        }
+
+        // Option B: Live RAM synthesis (Edge Neural v2, Windows Built-in, or already-installed local voice)
         if (liveSynthesizeAndPlay is not null)
         {
             try
@@ -70,7 +153,18 @@ public sealed class VoicePreviewService : IDisposable
             catch { }
         }
 
-        // 2. Pre-download upstream sample MP3 strictly in RAM (e.g. rhasspy/piper-voices samples/speaker_0.mp3)
+        // If preferLiveSynthesis failed (e.g. offline), fall back to bundled offline clip before network
+        if (preferLiveSynthesis)
+        {
+            var bundled = TryLoadBundledPreviewBytes(providerId, voiceId, out var bundledSource);
+            if (bundled is not null)
+            {
+                await player.PlayAsync(new TtsAudioPayload(bundled, "mp3", 24000, 1, 16), ct);
+                return new VoicePreviewResult(true, bundledSource);
+            }
+        }
+
+        // Fallback: Pre-download upstream sample MP3 strictly in RAM
         if (!string.IsNullOrWhiteSpace(desc.UpstreamPreviewUrl))
         {
             try
@@ -90,7 +184,7 @@ public sealed class VoicePreviewService : IDisposable
             catch { }
         }
 
-        // 3. Fallback: local pinned voice-previews-v1.zip pack extracted strictly in RAM
+        // Fallback: local pinned voice-previews-v1.zip pack extracted strictly in RAM
         if (!string.IsNullOrWhiteSpace(desc.PreviewPackEntryName))
         {
             var packPath = !string.IsNullOrWhiteSpace(previewPackZipPath)
@@ -122,7 +216,7 @@ public sealed class VoicePreviewService : IDisposable
             }
         }
 
-        return new VoicePreviewResult(false, "unavailable", "Download this offline voice first to preview live.");
+        return new VoicePreviewResult(false, "unavailable", "Preview clip unavailable for this voice.");
     }
 
     public void Dispose()

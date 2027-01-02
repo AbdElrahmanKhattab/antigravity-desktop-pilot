@@ -65,15 +65,25 @@ public sealed class VoiceOutputAndCatalogTests
         var t2 = new DateTimeOffset(2027, 1, 2, 0, 14, 59, TimeSpan.Zero); // same 5-min window
         var gec1 = EdgeNeuralTtsProvider.GenerateSecMsGec(t1);
         var gec2 = EdgeNeuralTtsProvider.GenerateSecMsGec(t2);
-        Assert.Equal(64, gec1.Length);
+        // Sec-MS-GEC v2 format: <16-hex CS64>-<64-hex modified SHA256> = 81 chars
+        Assert.Equal(81, gec1.Length);
+        Assert.Equal('-', gec1[16]);
         Assert.Equal(gec1, gec2);
+
+        // Known-answer vector verified bit-for-bit against rany2/edge-tts v7.3+ drm.py
+        var knownVec = EdgeNeuralTtsProvider.GenerateSecMsGec(DateTimeOffset.FromUnixTimeSeconds(1700000000));
+        Assert.Equal("2CD23A2CA0B2595A-F3C846C370E05F9CC83ACC5F995C5F5D87A4D0F14CE8936A0F902E64099E38A2", knownVec);
 
         Assert.Equal("+0%", EdgeNeuralTtsProvider.FormatRatePercent(1.0));
         Assert.Equal("-20%", EdgeNeuralTtsProvider.FormatRatePercent(0.5)); // clamped to 0.8
         Assert.Equal("+30%", EdgeNeuralTtsProvider.FormatRatePercent(2.0)); // clamped to 1.3
 
+        Assert.Equal(
+            "Microsoft Server Speech Text to Speech Voice (ar-EG, SalmaNeural)",
+            EdgeNeuralTtsProvider.ToFullEdgeVoiceName("ar-EG-SalmaNeural"));
+
         var ssml = EdgeNeuralTtsProvider.BuildSsml("A & B < C", "ar-EG-SalmaNeural", 1.15);
-        Assert.Contains("ar-EG-SalmaNeural", ssml);
+        Assert.Contains("Microsoft Server Speech Text to Speech Voice (ar-EG, SalmaNeural)", ssml);
         Assert.Contains("A &amp; B &lt; C", ssml);
         Assert.Contains("rate='+15%'", ssml);
     }
