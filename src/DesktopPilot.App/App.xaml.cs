@@ -97,12 +97,16 @@ public partial class App : System.Windows.Application
         if (e.Args.Contains("--voice-bench"))
         {
             string? customAudioDir = null;
+            string? benchModelArg = null;
+            bool compareModels = e.Args.Contains("--compare");
             for (int i = 0; i < e.Args.Length - 1; i++)
             {
                 if (e.Args[i] == "--voice-bench" && !e.Args[i + 1].StartsWith("--", StringComparison.Ordinal))
                     customAudioDir = e.Args[i + 1];
+                else if (e.Args[i] == "--model" && !e.Args[i + 1].StartsWith("--", StringComparison.Ordinal))
+                    benchModelArg = e.Args[i + 1];
             }
-            var ok = await RunVoiceBenchAsync(customAudioDir);
+            var ok = await RunVoiceBenchAsync(customAudioDir, benchModelArg, compareModels);
             Shutdown(ok ? 0 : 1);
             return;
         }
@@ -154,15 +158,16 @@ public partial class App : System.Windows.Application
         throw new FileNotFoundException($"DesktopPilot.Bridge.exe not found at '{path}'.");
     }
 
-    private static string ResolveWhisperModelPath()
+    private (string Path, SttModelTier? Tier) ResolveWhisperModel()
     {
-        var baseDir = AppContext.BaseDirectory;
-        string[] candidates =
-        [
-            Path.Combine(baseDir, "vendor", "whisper-models", "ggml-small-q5_1.bin"),
-            Path.GetFullPath(Path.Combine(baseDir, "..", "..", "..", "..", "..", "vendor", "whisper-models", "ggml-small-q5_1.bin"))
-        ];
-        return candidates.FirstOrDefault(File.Exists) ?? candidates[1];
+        var (resolvedPath, tier) = VoiceModelCatalog.ResolveBestAvailableSttModel(
+            _prefs.SelectedSttModelId,
+            appBaseDir: AppContext.BaseDirectory);
+        if (!string.IsNullOrWhiteSpace(resolvedPath))
+            return (resolvedPath, tier);
+
+        var expected = VoiceModelCatalog.GetSttModelPath(_prefs.SelectedSttModelId);
+        return (expected, tier);
     }
 
     private async Task StartInteractiveAsync()
@@ -184,7 +189,12 @@ public partial class App : System.Windows.Application
         };
         _memory = new AppMemoryStore();
         _memory.EnsureStarterMemories();
-        _voice = new WhisperNetVoiceProvider(ResolveWhisperModelPath());
+        var (whisperPath, _) = ResolveWhisperModel();
+        _voice = new WhisperNetVoiceProvider(
+            whisperPath,
+            languageMode: _prefs.SttLanguageMode,
+            knownAppsSupplier: () => _memory?.ListApps() ?? Array.Empty<string>(),
+            isSensitiveSessionActive: () => _sensitiveState?.IsActive == true);
         if (_voice.IsAvailable) _ = _voice.WarmUpAsync();
 
         _overlay = new OverlayWindow();
@@ -1189,7 +1199,7 @@ public partial class App : System.Windows.Application
 
         if (_voice is null || !_voice.IsAvailable)
         {
-            _pill.SetOutput("Local Whisper model not found under vendor/whisper-models/ggml-small-q5_1.bin.");
+            _pill.SetOutput("No local Whisper voice model installed. Open Settings -> Voice & Models or run setup.ps1 to download one.");
             _pill.ShowModal(focusInput: false);
             return;
         }
@@ -1449,8 +1459,26 @@ public partial class App : System.Windows.Application
         }
         catch { }
 
-        var whisperPath = ResolveWhisperModelPath();
-        bool whisperExists = File.Exists(whisperPath);
+        _prefsStore ??= new UserPreferencesStore();
+        _prefs = _prefsStore.Load();
+        var (whisperPath, whisperTier) = ResolveWhisperModel();
+        bool whisperExists = !string.IsNullOrWhiteSpace(whisperPath) && File.Exists(whisperPath);
+        string whisperBackend = "Unloaded";
+        long whisperLoadMs = 0;
+        if (whisperExists)
+        {
+            try
+            {
+                using var probe = new WhisperNetVoiceProvider(whisperPath, _prefs.SttLanguageMode);
+                await probe.WarmUpAsync();
+                whisperBackend = probe.DetectedBackend;
+                whisperLoadMs = probe.ModelLoadMs;
+            }
+            catch (Exception ex)
+            {
+                whisperBackend = $"Error ({ex.GetType().Name})";
+            }
+        }
         int micCount = WinMmAudioRecorder.GetInputDeviceCount();
         var usage = agyExists ? await AgyUsageClient.FetchAsync(agyPath) : new AccountUsageSnapshot(DateTime.UtcNow, Array.Empty<QuotaGroup>(), "agy.exe not found");
         bool agySignedIn = string.IsNullOrWhiteSpace(usage.Error) && usage.Groups.Count > 0;
@@ -1458,19 +1486,15 @@ public partial class App : System.Windows.Application
         Console.WriteLine($"DOCTOR_DOTNET: {Environment.Version}");
         Console.WriteLine($"DOCTOR_AGY: exists={agyExists} signedIn={agySignedIn} path={agyPath}");
         Console.WriteLine($"DOCTOR_NEXUS: verifiedSha256={nexusShaOk} path={(string.IsNullOrEmpty(nexusPath) ? "MISSING" : nexusPath)}");
-        Console.WriteLine($"DOCTOR_VOICE: modelExists={whisperExists} micDevices={micCount} path={whisperPath}");
+        Console.WriteLine($"DOCTOR_VOICE: modelExists={whisperExists} tier={whisperTier?.Id ?? "none"} backend={whisperBackend} loadMs={whisperLoadMs} languageMode={_prefs.SttLanguageMode} micDevices={micCount} path={whisperPath}");
         Console.WriteLine($"DOCTOR_STATUS: {(agyExists && nexusShaOk ? "READY" : "NEEDS_SETUP")}");
         return agyExists && nexusShaOk;
     }
 
-    private async Task<bool> RunVoiceBenchAsync(string? customAudioDir = null)
+    private async Task<bool> RunVoiceBenchAsync(string? customAudioDir = null, string? modelArg = null, bool compareModels = false)
     {
-        var modelPath = ResolveWhisperModelPath();
-        if (!File.Exists(modelPath))
-        {
-            Console.WriteLine($"VOICE_BENCH_ERROR: Model not found at {modelPath}");
-            return false;
-        }
+        _prefsStore ??= new UserPreferencesStore();
+        _prefs = _prefsStore.Load();
 
         var audioDir = customAudioDir
             ?? Environment.GetEnvironmentVariable("PILOT_VOICE_BENCH_DIR")
@@ -1481,27 +1505,70 @@ public partial class App : System.Windows.Application
             return false;
         }
 
-        using var voice = new WhisperNetVoiceProvider(modelPath);
-        await voice.WarmUpAsync();
-        Console.WriteLine($"VOICE_BENCH_INIT: provider={voice.ProviderName} modelLoadMs={voice.ModelLoadMs} micDevices={WinMmAudioRecorder.GetInputDeviceCount()}");
-
-        int okCount = 0;
-        for (int i = 1; i <= 5; i++)
+        var targets = new List<(string Label, string Path)>();
+        if (compareModels)
         {
-            var wav = Path.Combine(audioDir, $"cmd{i}.wav");
-            if (!File.Exists(wav))
+            foreach (var tierId in new[] { "small-q5_1", "large-v3-turbo-q5_0" })
             {
-                Console.WriteLine($"VOICE_BENCH_FILE: cmd{i}.wav MISSING");
-                continue;
+                var (p, t) = VoiceModelCatalog.ResolveBestAvailableSttModel(tierId, appBaseDir: AppContext.BaseDirectory);
+                if (!string.IsNullOrWhiteSpace(p) && File.Exists(p) && string.Equals(t?.Id, tierId, StringComparison.OrdinalIgnoreCase))
+                    targets.Add((tierId, p));
             }
-            var sw = Stopwatch.StartNew();
-            var text = await voice.TranscribeWavAsync(wav);
-            sw.Stop();
-            if (!string.IsNullOrWhiteSpace(text)) okCount++;
-            Console.WriteLine($"VOICE_BENCH_FILE: cmd{i}.wav ms={sw.ElapsedMilliseconds} text={text}");
         }
-        Console.WriteLine($"VOICE_BENCH_SUMMARY: transcribed={okCount}/5");
-        return okCount == 5;
+        else if (!string.IsNullOrWhiteSpace(modelArg))
+        {
+            if (File.Exists(modelArg))
+            {
+                targets.Add((Path.GetFileName(modelArg), modelArg));
+            }
+            else
+            {
+                var (p, t) = VoiceModelCatalog.ResolveBestAvailableSttModel(modelArg, appBaseDir: AppContext.BaseDirectory);
+                if (!string.IsNullOrWhiteSpace(p) && File.Exists(p))
+                    targets.Add((t?.Id ?? modelArg, p));
+            }
+        }
+        else
+        {
+            var (p, t) = ResolveWhisperModel();
+            if (!string.IsNullOrWhiteSpace(p) && File.Exists(p))
+                targets.Add((t?.Id ?? Path.GetFileName(p), p));
+        }
+
+        if (targets.Count == 0)
+        {
+            Console.WriteLine("VOICE_BENCH_ERROR: No matching Whisper model found. Download a model via setup.ps1 or Settings.");
+            return false;
+        }
+
+        bool allOk = true;
+        foreach (var (label, modelPath) in targets)
+        {
+            using var voice = new WhisperNetVoiceProvider(modelPath, _prefs.SttLanguageMode);
+            await voice.WarmUpAsync();
+            Console.WriteLine($"VOICE_BENCH_INIT: tier={label} provider={voice.ProviderName} backend={voice.DetectedBackend} modelLoadMs={voice.ModelLoadMs} micDevices={WinMmAudioRecorder.GetInputDeviceCount()}");
+
+            int okCount = 0;
+            long totalMs = 0;
+            for (int i = 1; i <= 5; i++)
+            {
+                var wav = Path.Combine(audioDir, $"cmd{i}.wav");
+                if (!File.Exists(wav))
+                {
+                    Console.WriteLine($"VOICE_BENCH_FILE: tier={label} cmd{i}.wav MISSING");
+                    continue;
+                }
+                var sw = Stopwatch.StartNew();
+                var text = await voice.TranscribeWavAsync(wav);
+                sw.Stop();
+                totalMs += sw.ElapsedMilliseconds;
+                if (!string.IsNullOrWhiteSpace(text)) okCount++;
+                Console.WriteLine($"VOICE_BENCH_FILE: tier={label} cmd{i}.wav ms={sw.ElapsedMilliseconds} text={text}");
+            }
+            Console.WriteLine($"VOICE_BENCH_SUMMARY: tier={label} backend={voice.DetectedBackend} loadMs={voice.ModelLoadMs} avgMs={(okCount > 0 ? totalMs / okCount : 0)} transcribed={okCount}/5");
+            if (okCount < 5) allOk = false;
+        }
+        return allOk;
     }
 
     private void ToggleHandsFreeVoice()
@@ -1516,7 +1583,7 @@ public partial class App : System.Windows.Application
 
         if (_voice is null || !_voice.IsAvailable)
         {
-            _pill.SetOutput("Local Whisper model not found under vendor/whisper-models/ggml-small-q5_1.bin.");
+            _pill.SetOutput("No local Whisper voice model installed. Open Settings -> Voice & Models or run setup.ps1 to download one.");
             _pill.ShowModal(focusInput: false);
             return;
         }

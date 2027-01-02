@@ -1,5 +1,7 @@
 [CmdletBinding()]
 param(
+    [ValidateSet('lite', 'medium', 'turbo', 'large', 'none')]
+    [string]$VoiceTier = 'turbo',
     [switch]$SkipVoice,
     [switch]$SkipBuild
 )
@@ -14,10 +16,34 @@ $NexusExeSha256 = '9bc04550af88017a14a8079b43567b55102fa4750f38e1804214d671e6ddb
 $NexusDir       = Join-Path $RepoRoot 'vendor\nexus-windows'
 $NexusExe       = Join-Path $NexusDir 'NexusWindows.exe'
 
-$WhisperUrl    = 'https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-small-q5_1.bin'
-$WhisperSha256 = 'AE85E4A935D7A567BD102FE55AFC16BB595BDB618E11B2FC7591BC08120411BB'
-$WhisperDir    = Join-Path $RepoRoot 'vendor\whisper-models'
-$WhisperFile   = Join-Path $WhisperDir 'ggml-small-q5_1.bin'
+$WhisperCatalog = @{
+    'lite'   = @{
+        File   = 'ggml-small-q5_1.bin'
+        Url    = 'https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-small-q5_1.bin'
+        Sha256 = 'ae85e4a935d7a567bd102fe55afc16bb595bdb618e11b2fc7591bc08120411bb'
+        Size   = '~181 MB'
+    }
+    'medium' = @{
+        File   = 'ggml-medium-q5_0.bin'
+        Url    = 'https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-medium-q5_0.bin'
+        Sha256 = '19fea4b380c3a618ec4723c3eef2eb785ffba0d0538cf43f8f235e7b3b34220f'
+        Size   = '~514 MB'
+    }
+    'turbo'  = @{
+        File   = 'ggml-large-v3-turbo-q5_0.bin'
+        Url    = 'https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-turbo-q5_0.bin'
+        Sha256 = '394221709cd5ad1f40c46e6031ca61bce88931e6e088c188294c6d5a55ffa7e2'
+        Size   = '~547 MB'
+    }
+    'large'  = @{
+        File   = 'ggml-large-v3-q5_0.bin'
+        Url    = 'https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-q5_0.bin'
+        Sha256 = 'd75795ecff3f83b5faa89d1900604ad8c780abd5739fae406de19f23ecd98ad1'
+        Size   = '~1.01 GB'
+    }
+}
+
+$SttModelsDir = Join-Path $env:LOCALAPPDATA 'AntigravityDesktopPilot\models\stt'
 
 function Test-FileSha256 {
     param(
@@ -87,24 +113,26 @@ if (Test-FileSha256 -Path $NexusExe -ExpectedHash $NexusExeSha256) {
     }
 }
 
-# 4. Fetch & verify Whisper model (optional)
-if ($SkipVoice) {
-    Write-Host '[SKIP] Local Whisper voice model download skipped (-SkipVoice).' -ForegroundColor Yellow
+# 4. Fetch & verify Whisper STT model (optional, stored persistently in %LOCALAPPDATA%\AntigravityDesktopPilot\models\stt\)
+if ($SkipVoice -or $VoiceTier -eq 'none') {
+    Write-Host '[SKIP] Local Whisper voice model download skipped (-SkipVoice / -VoiceTier none).' -ForegroundColor Yellow
 } else {
-    New-Item -ItemType Directory -Force -Path $WhisperDir | Out-Null
-    if (Test-FileSha256 -Path $WhisperFile -ExpectedHash $WhisperSha256) {
-        Write-Host '[OK] Whisper ggml-small-q5_1.bin already present and SHA-256 verified.' -ForegroundColor Green
+    $spec = $WhisperCatalog[$VoiceTier]
+    $WhisperFile = Join-Path $SttModelsDir $spec.File
+    New-Item -ItemType Directory -Force -Path $SttModelsDir | Out-Null
+    if (Test-FileSha256 -Path $WhisperFile -ExpectedHash $spec.Sha256) {
+        Write-Host "[OK] Whisper $($spec.File) ($VoiceTier) already present and SHA-256 verified." -ForegroundColor Green
     } else {
-        $tempModel = Join-Path $WhisperDir ('ggml-small-q5_1.bin.download.' + [guid]::NewGuid().ToString('N'))
+        $tempModel = Join-Path $SttModelsDir ($spec.File + '.' + [guid]::NewGuid().ToString('N') + '.download')
         try {
-            Write-Host "Downloading Whisper ggml-small-q5_1.bin (~181 MB) from $WhisperUrl ..."
-            Invoke-WebRequest -Uri $WhisperUrl -OutFile $tempModel -UseBasicParsing
-            if (-not (Test-FileSha256 -Path $tempModel -ExpectedHash $WhisperSha256)) {
+            Write-Host "Downloading Whisper $($spec.File) ($VoiceTier, $($spec.Size)) from $($spec.Url) ..."
+            Invoke-WebRequest -Uri $spec.Url -OutFile $tempModel -UseBasicParsing
+            if (-not (Test-FileSha256 -Path $tempModel -ExpectedHash $spec.Sha256)) {
                 $got = (Get-FileHash -LiteralPath $tempModel -Algorithm SHA256).Hash
-                throw "SHA-256 mismatch for ggml-small-q5_1.bin! Expected $WhisperSha256, got $got."
+                throw "SHA-256 mismatch for $($spec.File)! Expected $($spec.Sha256), got $got."
             }
             Move-Item -LiteralPath $tempModel -Destination $WhisperFile -Force
-            Write-Host '[OK] Whisper ggml-small-q5_1.bin SHA-256 verified.' -ForegroundColor Green
+            Write-Host "[OK] Whisper $($spec.File) SHA-256 verified at $WhisperFile." -ForegroundColor Green
         } finally {
             if (Test-Path -LiteralPath $tempModel) { Remove-Item -LiteralPath $tempModel -Force -ErrorAction SilentlyContinue }
         }
@@ -116,7 +144,7 @@ if (-not $SkipBuild) {
     Push-Location $RepoRoot
     try {
         Write-Host 'Building DesktopPilot.sln (Release)...' -ForegroundColor Cyan
-        & dotnet build DesktopPilot.sln -c Release --nologo
+        & dotnet build DesktopPilot.sln -c Release --nologo /warnaserror
         if ($LASTEXITCODE -ne 0) { throw "dotnet build failed with exit code $LASTEXITCODE." }
 
         Write-Host 'Running xUnit test suite...' -ForegroundColor Cyan
