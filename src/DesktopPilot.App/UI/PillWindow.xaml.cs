@@ -46,6 +46,8 @@ public partial class PillWindow : Window
     public event Func<Task>? EndSensitiveSessionRequested;
     public event Action? AutoAllowToggleRequested;
     public event Action? HudToggleRequested;
+    public event Action? TtsCycleRequested;
+    public event Action? SettingsRequested;
     public event Action<double, double>? PositionChanged;
     public event Action<string>? UpdateReleaseOpenRequested;
 
@@ -1001,6 +1003,35 @@ public partial class PillWindow : Window
     }
 
     private void StopBtn_Click(object sender, RoutedEventArgs e) => StopRequested?.Invoke();
+
+    private void TtsBtn_Click(object sender, RoutedEventArgs e) => TtsCycleRequested?.Invoke();
+
+    private void SettingsBtn_Click(object sender, RoutedEventArgs e) => SettingsRequested?.Invoke();
+
+    public void SetTtsModeState(string mode)
+    {
+        Dispatcher.BeginInvoke(() =>
+        {
+            switch (mode)
+            {
+                case "always":
+                    TtsBtn.Content = "🔊";
+                    TtsBtn.Background = new SolidColorBrush((System.Windows.Media.Color)System.Windows.Media.ColorConverter.ConvertFromString("#15803D"));
+                    TtsBtn.ToolTip = "Speaking Voice: ALWAYS SPEAK (click to cycle)";
+                    break;
+                case "muted":
+                    TtsBtn.Content = "🔇";
+                    TtsBtn.Background = new SolidColorBrush((System.Windows.Media.Color)System.Windows.Media.ColorConverter.ConvertFromString("#1E293B"));
+                    TtsBtn.ToolTip = "Speaking Voice: MUTED (click to cycle)";
+                    break;
+                default:
+                    TtsBtn.Content = "🔊";
+                    TtsBtn.Background = new SolidColorBrush((System.Windows.Media.Color)System.Windows.Media.ColorConverter.ConvertFromString("#0E7490"));
+                    TtsBtn.ToolTip = "Speaking Voice: SMART AUTO — Voice-Triggered (click to cycle)";
+                    break;
+            }
+        });
+    }
 
     private void Header_MouseLeftButtonDown(object sender, MouseButtonEventArgs e)
     {

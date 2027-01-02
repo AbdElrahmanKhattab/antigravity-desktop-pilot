@@ -29,6 +29,7 @@ public partial class App : System.Windows.Application
     private TrayController? _tray;
     private ToastNotifier? _toast;
     private MemoryViewerWindow? _memoryViewer;
+    private SettingsWindow? _settingsWindow;
     private HudWindow? _hudWindow;
     private volatile bool _isHudOpen;
     private readonly HudSessionFeed _hudFeed = new();
@@ -230,6 +231,7 @@ public partial class App : System.Windows.Application
         _pill.SetInitialPosition(_prefs.OrbLeft, _prefs.OrbTop);
         _pill.Show();
         _pill.SelectModelById(_prefs.SelectedModel);
+        _pill.SetTtsModeState(_prefs.TtsActivationMode);
         _pill.SetState("Starting…", "#F59E0B", readyForInput: false);
 
         var pillHwnd = new WindowInteropHelper(_pill).Handle;
@@ -248,6 +250,7 @@ public partial class App : System.Windows.Application
         _tray.NewSessionRequested += async () => await ResetSessionAsync();
         _tray.SensitiveSessionRequested += async () => await StartSensitiveSessionAsync();
         _tray.MemoryViewerRequested += OpenMemoryViewer;
+        _tray.SettingsRequested += OpenSettingsWindow;
         _tray.ToggleVisualFallbackRequested += () => ToggleVisualFallback();
         _tray.ToggleBringToFrontRequested += ToggleBringToFront;
         _tray.ToggleToastsRequested += ToggleToasts;
@@ -273,6 +276,8 @@ public partial class App : System.Windows.Application
         _pill.EndSensitiveSessionRequested += EndSensitiveSessionAsync;
         _pill.AutoAllowToggleRequested += ToggleAutoAllow;
         _pill.HudToggleRequested += ToggleHudWindow;
+        _pill.TtsCycleRequested += CycleTtsActivationMode;
+        _pill.SettingsRequested += OpenSettingsWindow;
         _pill.MemoryViewerRequested += OpenMemoryViewer;
         _pill.QuotaRefreshRequested += RefreshQuotaPanelAsync;
         _pill.VisualFallbackToggled += enabled => ToggleVisualFallback(enabled);
@@ -555,6 +560,78 @@ public partial class App : System.Windows.Application
             _memoryViewer.Closed += (_, _) => _memoryViewer = null;
             _memoryViewer.Show();
         });
+    }
+
+    private void OpenSettingsWindow()
+    {
+        Dispatcher.Invoke(() =>
+        {
+            if (_settingsWindow is { IsLoaded: true })
+            {
+                _settingsWindow.Activate();
+                return;
+            }
+            _settingsWindow = new SettingsWindow(_prefs, _tts, () => _voice?.ProviderName ?? "Whisper.net (not loaded)");
+            _settingsWindow.PreferencesApplied += ApplyUpdatedPreferencesAsync;
+            _settingsWindow.Closed += (_, _) => _settingsWindow = null;
+            _settingsWindow.Show();
+        });
+    }
+
+    private async Task ApplyUpdatedPreferencesAsync(UserPreferences updated)
+    {
+        bool sttModelChanged = !string.Equals(_prefs.SelectedSttModelId, updated.SelectedSttModelId, StringComparison.OrdinalIgnoreCase);
+        _prefs = updated;
+        _prefsStore?.Save(_prefs);
+
+        if (_policy is not null)
+            _policy.AllowGuardedVisualFallback = _prefs.VisualFallbackEnabled;
+        if (_bridge is not null)
+            _bridge.BringLaunchedAppsToFront = _prefs.BringLaunchedAppsToFront;
+        _handsFreeEngine.AllowVoiceBargeInWhileSpeaking = _prefs.AllowVoiceBargeInWhileSpeaking;
+
+        if (_voice is not null)
+        {
+            _voice.LanguageMode = _prefs.SttLanguageMode;
+            if (sttModelChanged)
+            {
+                var (newPath, _) = ResolveWhisperModel();
+                await _voice.ReloadModelAsync(newPath, _prefs.SttLanguageMode);
+            }
+        }
+
+        _pill?.SetVisualFallbackState(_prefs.VisualFallbackEnabled);
+        _pill?.SetTtsModeState(_prefs.TtsActivationMode);
+        _tray?.SyncToggleStates(
+            _prefs.VisualFallbackEnabled,
+            _prefs.BringLaunchedAppsToFront,
+            _prefs.EnableWindowsToasts,
+            _bridge?.SessionAutoAllow == true,
+            autoUpdateCheck: _prefs.EnableAutoUpdateCheck);
+        SyncHudState(HudOrbState.Idle, _sensitiveState?.IsActive == true ? "SENSITIVE STANDBY" : "STANDBY");
+    }
+
+    private void CycleTtsActivationMode()
+    {
+        var next = VoiceModelCatalog.NormalizeTtsActivationMode(_prefs.TtsActivationMode) switch
+        {
+            VoiceModelCatalog.TtsActivationVoiceOnly => VoiceModelCatalog.TtsActivationAlways,
+            VoiceModelCatalog.TtsActivationAlways => VoiceModelCatalog.TtsActivationMuted,
+            _ => VoiceModelCatalog.TtsActivationVoiceOnly
+        };
+        if (next == VoiceModelCatalog.TtsActivationMuted)
+            _tts?.InterruptImmediately();
+        _prefs = _prefs with { TtsActivationMode = next };
+        _prefsStore?.Save(_prefs);
+        _pill?.SetTtsModeState(next);
+        var label = next switch
+        {
+            VoiceModelCatalog.TtsActivationAlways => "ALWAYS SPEAK",
+            VoiceModelCatalog.TtsActivationMuted => "MUTED",
+            _ => "SMART AUTO (Voice-Triggered)"
+        };
+        _pill?.SetFooter($"🔊 Speaking Voice: {label}");
+        SyncHudState(HudOrbState.Idle, _sensitiveState?.IsActive == true ? "SENSITIVE STANDBY" : "STANDBY");
     }
 
     private async Task RefreshQuotaPanelAsync()
@@ -1358,6 +1435,13 @@ public partial class App : System.Windows.Application
             case SlashCommandKind.OpenMemory:
                 OpenMemoryViewer();
                 break;
+            case SlashCommandKind.OpenSettings:
+                OpenSettingsWindow();
+                break;
+            case SlashCommandKind.CycleTtsMode:
+                CycleTtsActivationMode();
+                _pill.SetOutput($"Speaking Voice mode: {_prefs.TtsActivationMode}.");
+                break;
             case SlashCommandKind.ToggleVisual:
                 ToggleVisualFallback();
                 _pill.SetOutput($"Guarded Visual Fallback: {(_policy?.AllowGuardedVisualFallback == true ? "ON" : "OFF")}.");
@@ -1459,6 +1543,14 @@ public partial class App : System.Windows.Application
             _hudWindow.FocusToggled += () => { ToggleBringToFront(); SyncHudState(HudOrbState.Idle, "STANDBY"); };
             _hudWindow.SensitiveToggleRequested += async () => await StartSensitiveSessionAsync();
             _hudWindow.AutoAllowToggleRequested += () => { ToggleAutoAllow(); SyncHudState(HudOrbState.Idle, "STANDBY"); };
+            _hudWindow.TtsCycleRequested += CycleTtsActivationMode;
+            _hudWindow.TtsStyleChanged += style =>
+            {
+                _prefs = _prefs with { TtsStyle = VoiceModelCatalog.NormalizeTtsStyle(style) };
+                _prefsStore?.Save(_prefs);
+                SyncHudState(HudOrbState.Idle, "STANDBY");
+            };
+            _hudWindow.VoiceSettingsRequested += OpenSettingsWindow;
             _hudWindow.AdhdModeChanged += enabled =>
             {
                 _prefs = _prefs with { AdhdModeEnabled = enabled };
@@ -1535,6 +1627,9 @@ public partial class App : System.Windows.Application
                 bringToFront = _bridge?.BringLaunchedAppsToFront == true,
                 adhdMode = _prefs.AdhdModeEnabled,
                 handsFree = _handsFreeActive,
+                ttsMode = _prefs.TtsActivationMode,
+                ttsStyle = _prefs.TtsStyle,
+                voiceSummary = _voice?.DetectedBackend is { Length: > 0 } vb ? $"{vb} · {_prefs.TtsActivationMode}" : "Whisper.net",
                 recording = _recorder?.IsRecording == true,
                 liveThought = _hudFeed.LiveThought,
                 voiceTranscript = _hudFeed.LiveVoiceTranscript,
@@ -1902,6 +1997,7 @@ public partial class App : System.Windows.Application
         _voice?.Dispose();
         _updateService?.Dispose();
         _appShutdownCts?.Dispose();
+        _settingsWindow?.Close();
         _hudWindow?.Close();
         _overlay?.Close();
         _pill?.Close();

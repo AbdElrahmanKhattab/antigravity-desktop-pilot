@@ -252,6 +252,7 @@
       </div>
       <div class="mode-bar">
         <button class="mode-pill" id="btnHandsFree">🎙 HANDS-FREE</button>
+        <button class="mode-pill" id="btnSpeakMode">🔊 AUTO SPEAK</button>
         <button class="mode-pill" id="btnVision">👁 VISION</button>
         <button class="mode-pill" id="btnSensitive">🔒 SENSITIVE</button>
         <button class="mode-pill" id="btnAutoAllow">⚡ AUTO-ALLOW</button>
@@ -306,6 +307,15 @@
     <span class="drawer-title">SETTINGS</span>
     <button class="icon-btn" id="closeSettings">✕</button>
   </div>
+  <div class="toggle-row">
+    <div><strong>Speaking Style</strong><small>Concise / Live Narration / Full</small></div>
+    <select class="model-select" id="selTtsStyle" style="padding:4px 8px;">
+      <option value="concise">Concise</option>
+      <option value="narrate">Narrate</option>
+      <option value="full">Full</option>
+    </select>
+  </div>
+  <button class="icon-btn" id="btnVoiceSettings" style="width:100%;height:36px;border-color:var(--accent);">⚙ Voice &amp; Models Manager ↗</button>
   <div class="toggle-row">
     <div><strong>ADHD Mode</strong><small>Short answers, next step first, one step at a time</small></div>
     <input type="checkbox" id="chkAdhd" />
@@ -557,6 +567,18 @@
       else if (!data.recording) showVoiceCaption('', '');
     }
     if (typeof data.handsFree === 'boolean') document.getElementById('btnHandsFree').classList.toggle('active', data.handsFree);
+    if (typeof data.ttsMode === 'string') {
+      const sp = document.getElementById('btnSpeakMode');
+      sp.classList.toggle('active', data.ttsMode !== 'muted');
+      sp.textContent = data.ttsMode === 'always' ? '🔊 ALWAYS SPEAK' : (data.ttsMode === 'muted' ? '🔇 MUTED' : '🔊 AUTO SPEAK');
+    }
+    if (typeof data.ttsStyle === 'string') {
+      const st = document.getElementById('selTtsStyle');
+      if (st && st.value !== data.ttsStyle) st.value = data.ttsStyle;
+    }
+    if (typeof data.voiceSummary === 'string' && data.voiceSummary.length > 0) {
+      document.getElementById('sysVoice').textContent = data.voiceSummary;
+    }
     if (typeof data.sensitive === 'boolean') {
       document.getElementById('sensitiveTag').style.display = data.sensitive ? 'inline' : 'none';
       document.getElementById('transcriptBody').classList.toggle('no-copy', data.sensitive);
@@ -682,6 +704,9 @@
   document.getElementById('btnStop').onclick = () => post('stop');
   document.getElementById('btnMic').onclick = () => post('ptt');
   document.getElementById('btnHandsFree').onclick = () => post('toggle_handsfree');
+  document.getElementById('btnSpeakMode').onclick = () => post('cycle_tts');
+  document.getElementById('btnVoiceSettings').onclick = () => post('open_voice_settings');
+  document.getElementById('selTtsStyle').onchange = (e) => post('set_tts_style', { style: e.target.value });
   document.getElementById('btnVision').onclick = () => post('toggle_visual');
   document.getElementById('btnSensitive').onclick = () => post('toggle_sensitive');
   document.getElementById('btnAutoAllow').onclick = () => post('toggle_auto');

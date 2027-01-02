@@ -57,7 +57,11 @@ Most desktop AI agents either require a paid external LLM API key, constantly ta
 - **Per-Session Auto-Allow (`⚡` / `/auto`):** Skip confirmation prompts for an entire session when running trusted tasks. Never persisted across restarts, automatically blocked in Sensitive Session, preserves all hard security blocks, and resets instantly on `+ New`, `ESC×2`, or `Ctrl+Alt+F12`.
 - **Sensitive Session (`🔒` / `/sensitive`):** Lock the Pilot to a single user-picked window or rectangle with protocol-level filtering, RAM-only Arabic/English PII redaction (`[PHONE_1]`, `[EMAIL_1]`, custom terms), zero disk audit content, `wait_change` / mouse-burst restriction, and automatic `agy` conversation cleanup on exit.
 - **Adaptive Local Key Bursts (`key_burst` / `repeat_until`):** Brain-decided rapid keyboard bursts (1–16 keys, ~65 ms/key) with `SendInput` extended scan codes, pixel-diff stall detection, and narrow UIA verification instead of slow per-move LLM pauses.
-- **Local Bilingual Voice (Push-to-Talk & Hands-Free Mode):** Hold/toggle `Alt+Shift+Space` (or click `🎙`) — or enable **Hands-Free Continuous Voice** (adaptive noise floor, pre-buffer, follow-up conversation window, and barge-in interruption) — recording 16 kHz PCM strictly in RAM and transcribing locally on Vulkan GPU or CPU with Egyptian Arabic + English code-switching (`Whisper.net`).
+- **Upgraded Local Bilingual Voice (STT + Speaking Voice TTS Companion + Live Mid-Task Steering):**
+  - **STT (`Whisper.net 1.9.6`, Vulkan GPU / CPU):** Persistent `%LOCALAPPDATA%\AntigravityDesktopPilot\models\stt\` storage across updates (`large-v3-turbo-q5_0` Recommended Default ~547 MB, `large-v3-q5_0` ~1.01 GB, `medium-q5_0` ~514 MB, `small-q5_1` ~181 MB, or Skip), **4 language modes** (`mixed` Egyptian Arabic + English with dynamic `AppMemoryStore` prompt, `auto`, `ar`, `en`), `NoSpeechProbability` filtering, and real Vulkan GPU vs CPU detection in `--doctor`.
+  - **Speaking Voice (TTS Companion · Mix & Match · Zero API Keys · RAM-Only):** Choose independent Arabic & English voices across **Edge Neural** (Default · 0 MB · Online RAM WebSocket), **Piper TTS** (Offline · on-demand SHA-256 runtime + ~60 MB/voice), **Kokoro-82M** (Offline · English Only), and **Windows Built-in** (Offline · 0 MB). Supports sentence-level streaming, `Smart Auto` (voice-triggered) / `Always` / `Muted` activation, `Match`/`ar`/`en` reply language, `Concise`/`Narrate`/`Full` style, `0.8×–1.3×` speed, and **strict Sensitive Session Guard** (blocks online TTS automatically).
+  - **Hands-Free Echo Guard, Ambient Wake Gate, Live Steering & Detour/Resume:** Speaker-safe `IsPilotSpeaking` Echo Guard (+ 350 ms tail, optional Headphones Barge-In), 0-token local C# `VoiceAddressGate` (ignores casual room chatter, responds to customizable wake words & direct task controls), zero-cancel `[LIVE_USER_STEERING]` injection (+ 6s fallback), and `TaskDetourStack` auto-resume for urgent side-tasks.
+  - **3-Step Setup Wizard & Standalone `SettingsWindow` (`⚙` / `/settings`):** Download, cancel, retry, preview (`▶ Preview`), or delete models to free space anytime without adding a single MB to `Setup.exe`.
 - **Live Gemini Quota & Model Analytics (`📊` / `/quota`):** Measures 5-hour and weekly Gemini quota deltas per task in the background (zero post-task wait), showing live HUD quota bars and building a speed-vs-quota leaderboard across models.
 - **Living Per-App Memory (`🧠` / `/memory`):** Dynamically detects the target app via foreground process, UWP/MSIX package normalization (`Microsoft.Paint` → `mspaint`, etc.), `hwnd` caching, and `app-memory/` folder matching; organizes each `<APP>.md` into `UI Map`, `Playbooks`, and `Gotchas`; auto-learns verified workflows after non-sensitive turns in pure C#; and marks workflows stale automatically when an app updates.
 
@@ -105,7 +109,7 @@ cd antigravity-desktop-pilot
 Large third-party runtime binaries (`NexusWindows.exe v3.20.14` and the optional `Whisper` model) are intentionally excluded from Git and fetched locally with strict SHA-256 verification (see [vendor/README.md](vendor/README.md)):
 
 ```powershell
-# Full setup: downloads & SHA-256-verifies NexusWindows + Whisper voice model, builds Release, runs all 223 tests
+# Full setup: downloads & SHA-256-verifies NexusWindows + Whisper model (-VoiceTier turbo|lite|medium|large|none), builds Release, runs all 303 tests
 .\scripts\setup.ps1
 
 # Or skip the ~181 MB local Whisper voice model download
@@ -189,6 +193,8 @@ Click the floating orb (or press `Ctrl+Shift+Space`) and type — or press `Alt+
 | :--- | :--- | :--- |
 | `/help` | `/?` | Display slash commands and active hotkeys |
 | `/new` | `/reset` | Start a fresh ACP session (ends Sensitive Session & resets Auto-Allow) |
+| `/settings` | `/voice`, `/models` | Open standalone **Voice, Models & Settings** window |
+| `/tts` | `/speak`, `/mute` | Cycle Speaking Voice mode (`Smart Auto` / `Always` / `Muted`) |
 | `/auto` | `/autoallow`, `/allow-session` | Toggle **Session Auto-Allow** ON/OFF |
 | `/sensitive` | `/privacy` | Start or end **Sensitive Session** |
 | `/quota` | `/usage` | Toggle live Gemini 5h/weekly quota & model comparison drawer |
@@ -248,7 +254,7 @@ For the full system diagram, process isolation model, complete file map, 12-tool
 | Command | Purpose |
 | :--- | :--- |
 | `dotnet build DesktopPilot.sln -c Release /warnaserror` | Compile all 4 projects (`0` warnings enforced) |
-| `dotnet test DesktopPilot.sln -c Release --no-build` | Run the full 223-test xUnit suite |
+| `dotnet test DesktopPilot.sln -c Release --no-build` | Run the full 303-test xUnit suite |
 | `DesktopPilot.App.exe --doctor \| Out-Host` | Check `.NET`, `agy.exe` sign-in, `NexusWindows.exe` SHA-256, Whisper model, and microphones |
 | `DesktopPilot.App.exe --smoke-test \| Out-Host` | Run isolated end-to-end UIA + overlay smoke test (`ORPHANS=0`) |
 | `DesktopPilot.App.exe --voice-bench "<audioDir>" \| Out-Host` | Benchmark local Whisper transcription on `cmd1.wav`..`cmd5.wav` (or set `PILOT_VOICE_BENCH_DIR`) |

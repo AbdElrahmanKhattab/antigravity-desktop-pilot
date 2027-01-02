@@ -8,6 +8,8 @@ public enum SlashCommandKind
     ToggleSensitive,
     OpenQuota,
     OpenMemory,
+    OpenSettings,
+    CycleTtsMode,
     ToggleVisual,
     ToggleFocus,
     ToggleAutoAllow,
@@ -22,6 +24,8 @@ public static class SlashCommandRouter
     public const string HelpText =
         "Local Slash Commands (0 tokens, instant):\n" +
         "  /new        — Start a fresh ACP session\n" +
+        "  /settings   — Open Voice, Models & Settings window\n" +
+        "  /tts        — Cycle Speaking Voice mode (Auto / Always / Muted)\n" +
         "  /auto       — Toggle Auto-Allow for this session (skip prompts; E-Stop resets)\n" +
         "  /sensitive  — Start or end Sensitive Session (privacy mode)\n" +
         "  /quota      — Toggle live Gemini Quota & Model Analytics\n" +
@@ -35,8 +39,8 @@ public static class SlashCommandRouter
         "  /help       — Show this help\n\n" +
         "Global Hotkeys:\n" +
         "  Ctrl+Shift+Space — Toggle Pill\n" +
-        "  Alt+Shift+Space  — Push-to-Talk Voice\n" +
-        "  Ctrl+Alt+F12     — Emergency Stop\n" +
+        "  Alt+Shift+Space  — Push-to-Talk Voice (also interrupts speech)\n" +
+        "  Ctrl+Alt+F12     — Emergency Stop (or ESC×2)\n" +
         "  Up / Down Arrow  — Prompt history (disabled in Sensitive Session)";
 
     public static SlashCommandKind TryParse(string? input)
@@ -53,6 +57,8 @@ public static class SlashCommandRouter
             "/sensitive" or "/privacy" => SlashCommandKind.ToggleSensitive,
             "/quota" or "/usage" => SlashCommandKind.OpenQuota,
             "/memory" or "/mem" => SlashCommandKind.OpenMemory,
+            "/settings" or "/voice" or "/models" => SlashCommandKind.OpenSettings,
+            "/tts" or "/speak" or "/mute" => SlashCommandKind.CycleTtsMode,
             "/visual" => SlashCommandKind.ToggleVisual,
             "/focus" => SlashCommandKind.ToggleFocus,
             "/auto" or "/autoallow" or "/allow-session" => SlashCommandKind.ToggleAutoAllow,

@@ -28,6 +28,7 @@ public sealed class TrayController : IDisposable
     public event Action? ToggleStartWithWindowsRequested;
     public event Action? CheckForUpdatesNowRequested;
     public event Action? MemoryViewerRequested;
+    public event Action? SettingsRequested;
     public event Action? SensitiveSessionRequested;
     public event Action? ExitRequested;
 
@@ -46,6 +47,7 @@ public sealed class TrayController : IDisposable
         menu.Items.Add("New Session", null, (_, _) => NewSessionRequested?.Invoke());
         menu.Items.Add("Sensitive Session (Privacy Mode)", null, (_, _) => SensitiveSessionRequested?.Invoke());
         menu.Items.Add("Memory Viewer", null, (_, _) => MemoryViewerRequested?.Invoke());
+        menu.Items.Add("Settings (Voice & Models)…", null, (_, _) => SettingsRequested?.Invoke());
         menu.Items.Add(new WinForms.ToolStripSeparator());
 
         _visualItem = new WinForms.ToolStripMenuItem("Visual Fallback (Guarded)") { CheckOnClick = false };

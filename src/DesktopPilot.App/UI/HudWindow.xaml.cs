@@ -46,6 +46,9 @@ public partial class HudWindow : Window
     public event Action? FocusToggled;
     public event Action? SensitiveToggleRequested;
     public event Action? AutoAllowToggleRequested;
+    public event Action? TtsCycleRequested;
+    public event Action<string>? TtsStyleChanged;
+    public event Action? VoiceSettingsRequested;
     public event Action<bool>? AdhdModeChanged;
     public event Action<string>? AccentHexChanged;
     public event Action<bool>? HudActiveChanged;
@@ -219,6 +222,17 @@ public partial class HudWindow : Window
                     break;
                 case "toggle_auto":
                     AutoAllowToggleRequested?.Invoke();
+                    break;
+                case "cycle_tts":
+                    TtsCycleRequested?.Invoke();
+                    break;
+                case "set_tts_style":
+                    var styleVal = node?["style"]?.GetValue<string?>();
+                    if (!string.IsNullOrWhiteSpace(styleVal))
+                        TtsStyleChanged?.Invoke(styleVal);
+                    break;
+                case "open_voice_settings":
+                    VoiceSettingsRequested?.Invoke();
                     break;
                 case "set_adhd":
                     if (node?["enabled"]?.GetValue<bool?>() is bool adhd)
