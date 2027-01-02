@@ -1,5 +1,6 @@
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using DesktopPilot.Core.Voice;
 
 namespace DesktopPilot.Core.Settings;
 
@@ -17,6 +18,24 @@ public sealed record UserPreferences
     public string HudAccentHex { get; init; } = "#38BDF8";
     // Default OFF due to Antigravity CLI custom-agent quota multiplier bug (#1890); opt-in via settings or PILOT_CUSTOM_AGENT=1.
     public bool UseMinimalCustomAgent { get; init; }
+
+    // Voice Input (STT)
+    public string SelectedSttModelId { get; init; } = VoiceModelCatalog.DefaultSttModelId;
+    public string SttLanguageMode { get; init; } = VoiceModelCatalog.SttModeMixed;
+
+    // Voice Output (TTS Companion — Mix & Match)
+    public string TtsActivationMode { get; init; } = VoiceModelCatalog.TtsActivationVoiceOnly;
+    public string ArabicTtsProviderId { get; init; } = VoiceModelCatalog.DefaultArabicTtsProviderId;
+    public string ArabicVoiceId { get; init; } = VoiceModelCatalog.DefaultArabicVoiceId;
+    public string EnglishTtsProviderId { get; init; } = VoiceModelCatalog.DefaultEnglishTtsProviderId;
+    public string EnglishVoiceId { get; init; } = VoiceModelCatalog.DefaultEnglishVoiceId;
+    public double TtsSpeechRate { get; init; } = 1.0;
+    public string TtsReplyLanguage { get; init; } = VoiceModelCatalog.TtsReplyMatch;
+    public string TtsStyle { get; init; } = VoiceModelCatalog.TtsStyleConcise;
+
+    // Hands-Free Echo Guard & Ambient Wake Gate
+    public bool AllowVoiceBargeInWhileSpeaking { get; init; }
+    public string WakeWords { get; init; } = "بايلوت,يا بايلوت,pilot,hey pilot,antigravity";
 }
 
 public sealed class UserPreferencesStore
@@ -40,7 +59,15 @@ public sealed class UserPreferencesStore
         {
             if (!File.Exists(_filePath)) return new UserPreferences();
             var json = File.ReadAllText(_filePath);
-            return JsonSerializer.Deserialize<UserPreferences>(json, JsonOpts) ?? new UserPreferences();
+            var loaded = JsonSerializer.Deserialize<UserPreferences>(json, JsonOpts) ?? new UserPreferences();
+            return loaded with
+            {
+                SttLanguageMode = VoiceModelCatalog.NormalizeSttLanguageMode(loaded.SttLanguageMode),
+                TtsActivationMode = VoiceModelCatalog.NormalizeTtsActivationMode(loaded.TtsActivationMode),
+                TtsReplyLanguage = VoiceModelCatalog.NormalizeTtsReplyLanguage(loaded.TtsReplyLanguage),
+                TtsStyle = VoiceModelCatalog.NormalizeTtsStyle(loaded.TtsStyle),
+                TtsSpeechRate = VoiceModelCatalog.ClampSpeechRate(loaded.TtsSpeechRate)
+            };
         }
         catch
         {
@@ -58,7 +85,7 @@ public sealed class UserPreferencesStore
         File.Move(tempPath, _filePath, overwrite: true);
     }
 
-    public void MergeEnableAutoUpdateCheck(bool enabled)
+    public void MergePreferences(Action<JsonObject> mutator)
     {
         JsonObject root;
         try
@@ -73,7 +100,7 @@ public sealed class UserPreferencesStore
             root = new JsonObject();
         }
 
-        root["EnableAutoUpdateCheck"] = enabled;
+        mutator(root);
 
         var dir = Path.GetDirectoryName(_filePath);
         if (!string.IsNullOrWhiteSpace(dir)) Directory.CreateDirectory(dir);
@@ -82,4 +109,7 @@ public sealed class UserPreferencesStore
         File.WriteAllText(tempPath, root.ToJsonString(JsonOpts));
         File.Move(tempPath, _filePath, overwrite: true);
     }
+
+    public void MergeEnableAutoUpdateCheck(bool enabled) =>
+        MergePreferences(root => root["EnableAutoUpdateCheck"] = enabled);
 }
